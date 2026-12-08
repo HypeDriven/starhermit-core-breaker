@@ -1,0 +1,111 @@
+# viewport 390x844@1
+# First-time phone player: lessons 1-2, journey 1-2, Score Chase.
+until 300 Play
+frames 30
+save 01-title
+tap =Play
+until 120 Hold to smash
+frames 10
+save 02-l1-intro
+tap =Start
+frames 20
+save 03-countdown
+until 300 =1
+frames 40
+save 04-l1-start
+swipe 195 600 195 600 30
+save 05-l1-dive
+swipe 195 600 195 600 100
+frames 30
+save 06-l1-end
+swipe 195 600 195 600 150
+until 900 Next Stage
+save 06b-l1-result
+tap Next Stage
+frames 20
+save 07-l2-intro
+tap =Start
+frames 5
+until 300 =1
+frames 40
+save 08-l2-start
+swipe 195 600 195 600 25
+frames 6
+save 09-l2-rel
+frames 20
+save 10-l2-wait
+swipe 195 600 195 600 90
+frames 40
+save 11-l2-end
+tap Exit to Title
+frames 30
+save 12-title
+tap Journey
+frames 30
+save 13-grid
+tap =1
+frames 20
+save 14-j1-intro
+tap =Start
+frames 5
+until 300 =1
+frames 40
+swipe 195 600 195 600 40
+save 15-j1-mid
+swipe 195 600 195 600 150
+frames 40
+save 16-j1-end
+tap Next Stage
+frames 20
+save 17-j2-intro
+tap =Start
+frames 5
+until 300 =1
+frames 40
+save 18-j2-start
+until 200 safe crystal
+swipe 195 600 195 600 10
+frames 8
+save 19-j2-1
+until 200 safe crystal
+swipe 195 600 195 600 10
+frames 8
+save 19-j2-2
+until 200 safe crystal
+swipe 195 600 195 600 10
+frames 8
+save 19-j2-3
+until 200 safe crystal
+swipe 195 600 195 600 10
+frames 8
+save 19-j2-4
+swipe 195 600 195 600 90
+frames 40
+save 20-j2-end
+tap Exit to Title
+frames 30
+tap Score Chase
+frames 30
+save 21-sc-menu
+tap Start Endless Dive
+frames 20
+tap =Start
+frames 5
+until 300 =1
+frames 40
+save 22-sc-start
+swipe 195 600 195 600 14
+frames 10
+save 23-sc-1
+swipe 195 600 195 600 14
+frames 10
+save 23-sc-2
+swipe 195 600 195 600 14
+frames 10
+save 23-sc-3
+swipe 195 600 195 600 14
+frames 10
+save 23-sc-4
+swipe 195 600 195 600 120
+frames 40
+save 24-sc-end

@@ -7,31 +7,37 @@
 // module's exports. js/session.js keeps its document in `localStorage`:
 // platform.ts puts a shim there whose progress key is the game's save.
 import { loadClassic } from "starhermit:script";
+import type { FacetId, RewardOptions, RewardProgress } from "./run-rewards.ts";
 
-for (const f of ["js/rng.js", "js/rules.js", "js/content.js", "js/session.js"]) loadClassic(f);
+for (const f of ["js/rng.js", "js/advanced-physics.js", "js/rules.js", "js/content.js", "js/run-rewards.js", "js/session.js"]) loadClassic(f);
 
 // -- The shapes this client reads -------------------------------------------------
-export type Seg = 0 | 1 | 2;
+export type Seg = 0 | 1 | 2 | 3;
+export interface AdvancedRules {
+  checkpoints?: number[]; counterSpinLayers?: number[]; sealedLayers?: number[]; counterSpinEvery?: number; bounceEvery?: number;
+}
 export interface Cfg {
   id: string; version: number; kind: string; index?: number; name: string; seed: number; date?: string;
   layers: number; sectors: number; armorPct: number; gapPct: number; rotSpeed: number; fallSpeed: number;
   chargeMax: number; timeLimitSec: number; par: { timeSec: number; mult: number } | null;
   mechanics: { undo: boolean; hint: boolean }; endless: boolean; theme?: string; intro?: string; mastery?: boolean;
   forceLayers?: Seg[][]; startAngle?: number;
+  advanced?: AdvancedRules;
   /** Practice: the preset's English name (shown as "Practice — <name>"). */
   practiceName?: string;
 }
 export interface Score {
-  breaks: number; breakPoints: number; passes: number; passPoints: number; overdrives: number; overdrivePoints: number;
+  breaks: number; breakPoints: number; passes: number; passPoints: number; overdrives: number; overdrivePoints: number; closeCalls: number; closePoints: number;
   timeBonus: number; multBonus: number; chargeBonus: number; total: number;
 }
 export interface State {
   v: number; cfg: Cfg; seed: number; tick: number; angle: number; holding: boolean; depth: number; fall: number;
   mult: number; bestMult: number; charge: number; layers: Seg[][]; score: Score;
   stats: { presses: number; releases: number; holdTicks: number }; elapsedMs: number;
+  parked?: boolean; coasting?: boolean; graceUntil?: number;
   terminal: { reason: string; won: boolean } | null; undoSnap: unknown;
 }
-export interface RulesEvent { type: string; layer?: number; sector?: number; mult?: number; charge?: number; reason?: string }
+export interface RulesEvent { type: string; points?: number; layer?: number; sector?: number; mult?: number; charge?: number; reason?: string; shaft?: number; shafts?: number }
 export interface Command { type: "press" | "release" | "wait" | "resign" | "undo"; atTick?: number; id?: string }
 export interface Peek { segment: Seg; ms: number; willCrash: boolean; chargeReady: boolean }
 export interface Theme {
@@ -47,11 +53,15 @@ export interface Doc {
   v: number; journey: Record<string, { stars: number; best: number }>; bests: Record<string, { score: number; atMs: number }>;
   dailies: Record<string, { score: number; won: boolean }>; tutorialDone: Record<string, boolean>; achievements: Record<string, number>;
   totals: { breaks: number; rounds: number; wins: number }; settings: Record<string, unknown>; lastReplay: Replay | null;
+  runRewards?: RewardProgress;
 }
 export interface Wrapped { v: number; data: Doc; sum: number }
 
 interface RulesApi {
-  SEG: { SAFE: 0; ARMOR: 1; GAP: 2 };
+  CLOSE_PT: number;
+  peek(state: State): { willCrash: boolean; sector: number } | null;
+  GRACE_TICKS: number;
+  SEG: { SAFE: 0; ARMOR: 1; GAP: 2; BOUNCE: 3 };
   TERMINAL: { CORE: string; ARMOR: string; TIME: string; RESIGN: string };
   createGame(cfg: Cfg): State;
   applyCommand(s: State, cmd: Command): { ok: boolean; state: State; events: RulesEvent[]; reason?: string };
@@ -61,7 +71,7 @@ interface RulesApi {
   clone<T>(v: T): T;
 }
 interface ContentApi {
-  CONTENT_VERSION: number; THEMES: Theme[]; JOURNEY: Cfg[]; CHALLENGES: Cfg[]; PRACTICE: Cfg[]; SCORE_CHASE: Cfg;
+  CONTENT_VERSION: number; THEMES: Theme[]; JOURNEY: Cfg[]; CHALLENGES: Cfg[]; PRACTICE: Cfg[]; SCORE_CHASE: Cfg; ADVANCED_SCORE_CHASE: Cfg;
   ACHIEVEMENTS: { key: string; name: string; desc: string }[];
   dailyConfig(date: string): Cfg;
   utcDateString(nowMs?: number): string;
@@ -81,6 +91,8 @@ interface SessionApi {
   isTutorialDone(id: string): boolean; markTutorialDone(id: string): void;
   unlockAchievement(key: string, atMs: number): boolean;
   addTotals(breaks: number, won: boolean): void; getTotals(): { breaks: number; rounds: number; wins: number };
+  getRunRewards(): RewardProgress;
+  recordRunRewards(state: State, options?: RewardOptions): FacetId[];
   saveReplay(r: Replay): void;
   mergeWrapped(w: unknown): boolean;
   importWrapped(w: unknown): boolean;
@@ -90,8 +102,14 @@ interface RngApi {
   hashString(s: string): number;
 }
 
-const g = globalThis as unknown as { CBRules: RulesApi; CBContent: ContentApi; CBSession: SessionApi; CBRNG: RngApi };
+interface AdvancedPhysicsApi {
+  angleAt(cfg: Cfg, depth: number, angle: number): number;
+  isCounterSpin(cfg: Cfg, depth: number): boolean;
+  isSealed(cfg: Cfg, depth: number): boolean;
+}
+const g = globalThis as unknown as { CBRules: RulesApi; CBContent: ContentApi; CBSession: SessionApi; CBRNG: RngApi; CBAdvancedPhysics: AdvancedPhysicsApi };
 export const Rules = g.CBRules;
 export const Content = g.CBContent;
 export const Session = g.CBSession;
 export const RNG = g.CBRNG;
+export const AdvancedPhysics = g.CBAdvancedPhysics;

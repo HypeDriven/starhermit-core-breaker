@@ -111,8 +111,8 @@ export function syncState(): "offline" | "saving" | "synced" | "error" {
 export function flush(): void { void saves.flush().catch(() => undefined); }
 
 // --- the game's options ---------------------------------------------------------------
-export interface Settings { captions: number; leftHanded: number; holdToggle: number; timingAssist: number; theme: string; [key: string]: unknown }
-export const settings: Settings = { captions: 1, leftHanded: 0, holdToggle: 0, timingAssist: 0, theme: "void" };
+export interface Settings { captions: number; leftHanded: number; holdToggle: number; timingAssist: number; theme: string; facet: string; [key: string]: unknown }
+export const settings: Settings = { captions: 1, leftHanded: 0, holdToggle: 0, timingAssist: 0, theme: "void", facet: "classic" };
 const settingsListeners = new Set<() => void>();
 export function onSettingsChange(fn: () => void): void { settingsListeners.add(fn); }
 function settingsChanged(): void { for (const fn of settingsListeners) fn(); }
@@ -134,7 +134,7 @@ function adoptSetting(key: string, value: unknown): void {
   } catch { /* keep the device's */ }
 }
 /** Changes one of the game's options (device and account). */
-export function setSetting(key: "captions" | "leftHanded" | "holdToggle" | "timingAssist" | "theme", value: number | string): void {
+export function setSetting(key: "captions" | "leftHanded" | "holdToggle" | "timingAssist" | "theme" | "facet", value: number | string): void {
   if (settings[key] === value) return;
   (settings as Record<string, unknown>)[key] = value;
   try { store.set(key, value); } catch (e) { console.warn(`setting ${key}: ${String(e)}`); }

@@ -1,0 +1,153 @@
+# viewport 1280x800@1
+until 300 Play
+frames 30
+save 00-title
+click How to Play
+frames 20
+save 00b-howto
+key Escape 1
+frames 20
+click Journey
+until 60 40 authored descents
+frames 10
+save 01-grid
+click =1
+until 60 First Descent
+frames 10
+save 02-j01-intro
+click Start
+frames 5
+until 300 =1
+save 02b-countdown
+frames 104
+save 02c-clock
+hold Space
+frames 30
+save 03-j01-mid
+frames 60
+save 03b-j01-mid
+until 900 Retry
+release Space
+frames 40
+save 04-j01-results
+click Next Stage
+until 90 Crystal Veins
+frames 10
+save 05-j02-intro
+click Start
+frames 5
+until 300 =1
+frames 44
+hold Space
+frames 25
+save 06-j02-0h
+release Space
+frames 20
+save 06-j02-0r
+hold Space
+frames 25
+save 06-j02-1h
+release Space
+frames 20
+save 06-j02-1r
+hold Space
+frames 25
+save 06-j02-2h
+release Space
+frames 20
+save 06-j02-2r
+hold Space
+frames 25
+save 06-j02-3h
+release Space
+frames 20
+save 06-j02-3r
+hold Space
+until 900 Retry
+release Space
+frames 40
+save 07-j02-end
+click Exit to Title
+until 90 Daily Challenge
+frames 10
+click Challenges
+until 60 Raw Crystal
+frames 10
+save 10-challenges
+click Raw Crystal
+until 60 No charge cell
+frames 10
+save 11-c-intro
+click Start
+frames 5
+until 300 =1
+frames 44
+hold Space
+frames 40
+save 12-c-a
+frames 60
+save 12-c-b
+until 900 Retry
+release Space
+frames 40
+save 13-c-end
+click Exit to Title
+until 90 Daily Challenge
+frames 10
+click Score Chase
+until 60 Start Endless Dive
+frames 10
+save 20-score-screen
+click Start Endless Dive
+until 60 Play until you crash
+frames 10
+save 20b-intro
+click Start
+frames 5
+until 300 =1
+frames 46
+hold Space
+frames 30
+save 21-chase-0h
+release Space
+frames 20
+save 21-chase-0r
+hold Space
+frames 18
+save 21-chase-1h
+release Space
+frames 25
+save 21-chase-1r
+hold Space
+frames 40
+save 21-chase-2h
+release Space
+frames 15
+save 21-chase-2r
+hold Space
+frames 12
+save 21-chase-3h
+release Space
+frames 30
+save 21-chase-3r
+hold Space
+frames 22
+save 21-chase-4h
+release Space
+frames 22
+save 21-chase-4r
+hold Space
+frames 30
+save 21-chase-5h
+release Space
+frames 20
+save 21-chase-5r
+hold Space
+until 900 Retry
+release Space
+frames 40
+save 22-chase-end
+click Exit to Title
+until 90 Daily Challenge
+frames 10
+save 30-title-after

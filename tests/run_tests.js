@@ -109,17 +109,33 @@ test('gaps pass without breaking or losing streak', () => {
   assert.strictEqual(st.bestMult, 2); // streak preserved through the gap
 });
 
-test('release resets momentum and decays descent', () => {
+test('release resets momentum after a grace window and decays descent', () => {
   let st = Rules.createGame(baseCfg());
   st = press(st).state;
-  st = wait(st, 20).state; // fall = 600
+  st = wait(st, 40).state; // one layer broken
   assert.ok(st.fall > 0);
   st = release(st).state;
   assert.strictEqual(st.holding, false);
-  assert.strictEqual(st.mult, 0);
+  const kept = st.mult;
+  assert.strictEqual(wait(press(wait(st, Rules.GRACE_TICKS - 1).state).state, Rules.GRACE_TICKS + 1).state.mult >= kept, true);
+  assert.strictEqual(wait(st, Rules.GRACE_TICKS).state.mult, 0);
   const fallAt = st.fall;
   st = wait(st, 10).state;
   assert.ok(st.fall < fallAt);
+});
+
+test('a release just before armor scores a close call and a fatal hit can be rewound', () => {
+  const cfg = baseCfg({ forceLayers: [[1, 1, 1, 1], [0, 0, 0, 0]], layers: 2, sectors: 4, rotSpeed: 0, mechanics: { undo: true, hint: true } });
+  cfg.forceLayers[0] = [1, 0, 0, 0];
+  let st = press(Rules.createGame(cfg)).state;
+  st = release(wait(st, 28).state).state;
+  assert.strictEqual(st.score.closeCalls, 1);
+  st = wait(press(st).state, 60).state;
+  assert.strictEqual(st.terminal.reason, 'armor-impact');
+  assert.ok(Rules.legalActions(st).includes('undo'));
+  const back = Rules.applyCommand(st, { type: 'undo', atTick: st.tick });
+  assert.strictEqual(back.ok, true);
+  assert.strictEqual(back.state.terminal, null);
 });
 
 test('invalid actions carry reasons', () => {
@@ -261,12 +277,16 @@ test('endless mode extends layers and ramps armor without soft locks', () => {
 // ---------- content validators ----------
 
 test('all journey/challenge/practice configs are legal and passable', () => {
-  const all = Content.JOURNEY.concat(Content.CHALLENGES, Content.PRACTICE, [Content.SCORE_CHASE]);
+  const all = Content.JOURNEY.concat(Content.CHALLENGES, Content.PRACTICE, [Content.SCORE_CHASE, Content.ADVANCED_SCORE_CHASE]);
   assert.strictEqual(Content.JOURNEY.length, 40, 'spec requires ≥40 stages');
   assert.ok(Content.THEMES.length >= 5, 'spec requires 5 themes');
   for (const cfg of all) {
     const st = Rules.createGame(cfg);
-    for (const layer of st.layers) assert.ok(layer.some(s => s !== S.ARMOR), cfg.id + ' has a soft-lock layer');
+    st.layers.forEach((layer, depth) => {
+      if (cfg.advanced?.sealedLayers?.includes(depth)) {
+        assert.ok(cfg.chargeMax > 0 && layer.every(s => s === S.ARMOR), cfg.id + ' has an invalid sealed layer');
+      } else assert.ok(layer.some(s => s !== S.ARMOR), cfg.id + ' has a soft-lock layer');
+    });
     assert.ok(cfg.par == null || cfg.par.timeSec > 0, cfg.id + ' bad par');
     assert.ok(cfg.version === Content.CONTENT_VERSION);
   }

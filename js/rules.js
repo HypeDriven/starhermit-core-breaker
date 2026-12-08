@@ -13,11 +13,13 @@
  * simulation without changing input (not written to replay logs).
  */
 (function (root, factory) {
-  var RNG = (typeof module === 'object' && module.exports) ? require('./rng.js') : root.CBRNG;
-  var api = factory(RNG);
-  if (typeof module === 'object' && module.exports) module.exports = api;
+  var common = typeof module === 'object' && module.exports;
+  var RNG = common ? require('./rng.js') : root.CBRNG;
+  var Advanced = common ? require('./advanced-physics.js') : root.CBAdvancedPhysics;
+  var api = factory(RNG, Advanced);
+  if (common) module.exports = api;
   else root.CBRules = api;
-})(typeof self !== 'undefined' ? self : this, function (RNG) {
+})(typeof self !== 'undefined' ? self : this, function (RNG, Advanced) {
   'use strict';
 
   var STATE_VERSION = 1;
@@ -25,15 +27,18 @@
   var LAYER_UNITS = 1000;   // fall units per layer
   var SECTOR_UNITS = 1000;  // angle units per segment
 
-  var SEG = { SAFE: 0, ARMOR: 1, GAP: 2 };
+  var SEG = { SAFE: 0, ARMOR: 1, GAP: 2, BOUNCE: Advanced.BOUNCE };
 
   var BREAK_BASE = 25;        // points per safe segment × momentum
   var PASS_PT = 10;           // points per gap passed
+  var CLOSE_PT = 50;          // releasing just before an armor hit
+  var CLOSE_TICKS = 8;
   var OVERDRIVE_PT = 250;     // points per armored segment smashed at full charge
   var MULT_WIN_BONUS = 20;    // win bonus per best momentum reached
   var CHARGE_WIN_BONUS = 15;  // win bonus per charge pip banked
   var TIME_PT_PER_SEC = 5;    // win bonus per second under par
   var MAX_MULT = 8;
+  var GRACE_TICKS = 30;       // a re-press this soon after a release keeps momentum
   var SPEED_MULT_BONUS = 2;   // extra fall speed (milli-layer/tick) per momentum
   var ENDLESS_LOOKAHEAD = 8;  // layers kept generated ahead of the striker
   var ENDLESS_ARMOR_RAMP = 0.004; // extra armor probability per layer of depth
@@ -114,9 +119,12 @@
       ? state.depth + ENDLESS_LOOKAHEAD
       : state.cfg.layers;
     while (state.layers.length < target) {
-      state.layers.push(generateLayer(
+      var layer = generateLayer(
         rng, state.cfg.sectors,
-        genArmorPct(state.cfg, state.layers.length), state.cfg.gapPct));
+        genArmorPct(state.cfg, state.layers.length), state.cfg.gapPct);
+      // An endless dive opens on two solid crystal layers.
+      if (state.cfg.endless && state.layers.length < 2) layer = layer.map(function () { return SEG.SAFE; });
+      state.layers.push(Advanced.prepareLayer(layer, state.cfg, state.layers.length, SEG.ARMOR));
     }
   }
 
@@ -138,10 +146,10 @@
         var ok = false;
         for (var j = 0; j < cfg.sectors; j++) {
           var sg = cfg.forceLayers[i][j];
-          if (sg !== SEG.SAFE && sg !== SEG.ARMOR && sg !== SEG.GAP) throw new Error('bad segment');
-          if (sg !== SEG.ARMOR) ok = true;
+          if (sg !== SEG.SAFE && sg !== SEG.ARMOR && sg !== SEG.GAP && !(cfg.advanced && sg === SEG.BOUNCE)) throw new Error('bad segment');
+          if (sg === SEG.SAFE || sg === SEG.GAP || sg === SEG.BOUNCE) ok = true;
         }
-        if (!ok) throw new Error('forceLayers layer fully armored');
+        if (!ok && !Advanced.isSealed(cfg, i)) throw new Error('forceLayers layer fully armored');
       }
     }
     var seed = cfg.seed >>> 0;
@@ -152,7 +160,7 @@
       seed: seed,
       rngState: 0,
       tick: 0,
-      angle: Number.isInteger(cfg.startAngle) ? (cfg.startAngle >>> 0) : 0,
+      angle: Number.isInteger(cfg.startAngle) ? (cfg.startAngle >>> 0) : cfg.rotSpeed ? 0 : SECTOR_UNITS / 2,
       holding: false,
       depth: 0,
       fall: 0,
@@ -161,7 +169,7 @@
       charge: 0,
       layers: cfg.forceLayers ? clone(cfg.forceLayers) : [],
       score: { breaks: 0, breakPoints: 0, passes: 0, passPoints: 0,
-               overdrives: 0, overdrivePoints: 0,
+               overdrives: 0, overdrivePoints: 0, closeCalls: 0, closePoints: 0,
                timeBonus: 0, multBonus: 0, chargeBonus: 0, total: 0 },
       stats: { presses: 0, releases: 0, holdTicks: 0 },
       elapsedMs: 0,
@@ -176,6 +184,10 @@
 
   // ---------- legality ----------
 
+  function canRewind(state) {
+    return !!(state.terminal && state.terminal.reason === TERMINAL.ARMOR && state.cfg.mechanics.undo && state.undoSnap);
+  }
+
   function legalActions(state) {
     var out = [];
     if (!state.terminal) {
@@ -183,6 +195,8 @@
       out.push('release');
       if (state.cfg.mechanics.undo && state.undoSnap) out.push('undo');
       out.push('resign');
+    } else if (canRewind(state)) {
+      out.push('undo');
     }
     return out;
   }
@@ -196,10 +210,10 @@
     var ticksToLand = Math.ceil((LAYER_UNITS - state.fall) / fallSpeedOf(state));
     var span = state.cfg.sectors * SECTOR_UNITS;
     var angleAt = (state.angle + state.cfg.rotSpeed * ticksToLand) % span;
-    var sector = Math.floor(angleAt / SECTOR_UNITS) % state.cfg.sectors;
+    var sector = Advanced.regionAt(state.cfg, state.depth, angleAt).sector;
     var segment = layer[sector];
     var chargeReady = state.cfg.chargeMax > 0 && state.charge >= state.cfg.chargeMax;
-    var willCrash = segment === SEG.ARMOR && !chargeReady;
+    var willCrash = segment === SEG.BOUNCE || segment === SEG.ARMOR && !chargeReady;
     return {
       ticksToLand: ticksToLand,
       ms: Math.ceil(ticksToLand * TICK_MS_NUM / TICK_MS_DEN),
@@ -214,6 +228,7 @@
   function hint(state) {
     var p = peek(state);
     if (!p) return null;
+    if (p.segment === SEG.BOUNCE) return { action: state.holding ? 'release' : 'wait', why: 'bounce-ahead', peek: p };
     if (p.willCrash) {
       return state.holding
         ? { action: 'release', why: 'armor-ahead', peek: p }
@@ -229,8 +244,24 @@
   function land(s, rng) {
     s.fall -= LAYER_UNITS;
     var layer = s.layers[s.depth];
-    var sector = Math.floor(s.angle / SECTOR_UNITS) % s.cfg.sectors;
+    var position = Advanced.regionAt(s.cfg, s.depth, s.angle);
+    var sector = position.sector;
     var seg = layer[sector];
+    var exit = Advanced.outcome(s, layer, position, SEG);
+    Advanced.stopCoasting(s);
+    if (exit === 'park') {
+      s.parked = true;
+      s.fall = LAYER_UNITS - 1;
+      s.events.push({ type: 'park', layer: s.depth, sector: sector });
+      return;
+    }
+    if (exit === 'rebound') {
+      s.mult = 0;
+      s.fall = 0;
+      s.events.push({ type: 'rebound', layer: s.depth, sector: sector });
+      s.depth++;
+      return;
+    }
     if (seg === SEG.GAP) {
       s.score.passes++;
       s.score.passPoints += PASS_PT;
@@ -238,8 +269,8 @@
       s.depth++;
       return;
     }
-    if (seg === SEG.ARMOR) {
-      var ready = s.cfg.chargeMax > 0 && s.charge >= s.cfg.chargeMax;
+    if (seg === SEG.ARMOR || seg === SEG.BOUNCE) {
+      var ready = seg === SEG.ARMOR && s.holding && s.cfg.chargeMax > 0 && s.charge >= s.cfg.chargeMax;
       if (!ready) {
         s.terminal = { reason: TERMINAL.ARMOR, won: false };
         s.events.push({ type: 'crash', layer: s.depth, sector: sector });
@@ -282,15 +313,21 @@
     while (s.tick < toTick && !s.terminal) {
       s.tick++;
       s.angle = (s.angle + s.cfg.rotSpeed) % span;
-      if (s.holding) {
-        s.stats.holdTicks++;
-        s.fall += fallSpeedOf(s);
+      if (s.holding || s.coasting) {
+        if (s.holding) s.stats.holdTicks++;
+        s.fall += s.holding ? fallSpeedOf(s) : Advanced.coastSpeed(s.cfg);
         while (s.fall >= LAYER_UNITS && !s.terminal) {
+          var depth = s.depth;
           land(s, rng);
+          if (s.depth !== depth) Advanced.checkpoint(s);
           checkGoal(s, rng);
         }
-      } else if (s.fall > 0) {
+      } else if (s.fall > 0 && !s.parked) {
         s.fall = Math.max(0, s.fall - recover);
+      }
+      if (s.graceUntil !== undefined && !s.holding && s.tick >= s.graceUntil) {
+        s.mult = 0;
+        delete s.graceUntil;
       }
       if (!s.terminal && limitTick && s.tick >= limitTick) {
         s.terminal = { reason: TERMINAL.TIME, won: false };
@@ -308,7 +345,9 @@
     if (type !== 'press' && type !== 'release' && type !== 'wait' && type !== 'resign' && type !== 'undo') {
       return { ok: false, reason: INVALID.BAD_CMD, state: state, events: [] };
     }
-    if (state.terminal) return { ok: false, reason: INVALID.ENDED, state: state, events: [] };
+    // A fatal landing can be rewound where the mode allows undo.
+    var rewind = type === 'undo' && canRewind(state);
+    if (state.terminal && !rewind) return { ok: false, reason: INVALID.ENDED, state: state, events: [] };
     var atTick = state.tick;
     if (cmd.atTick != null) {
       if (!Number.isInteger(cmd.atTick) || cmd.atTick < 0) {
@@ -326,6 +365,7 @@
     var s = clone(state);
     s.events = [];
     var rng = RNG.create(s.rngState);
+    if (rewind) s.terminal = null;
     simulate(s, atTick, rng);
     if (s.terminal && type !== 'wait') {
       // Time advanced honestly to the terminal tick; the input itself lands
@@ -336,13 +376,25 @@
     }
 
     if (type === 'press') {
+      Advanced.press(s);
       s.holding = true;
+      delete s.graceUntil;
       s.stats.presses++;
       s.events.push({ type: 'press' });
     } else if (type === 'release') {
+      var near = peek(s);
+      if (near && near.willCrash && near.ticksToLand <= CLOSE_TICKS && s.closeDepth !== s.depth) {
+        s.closeDepth = s.depth;
+        s.score.closeCalls++;
+        var closePts = CLOSE_PT * Math.max(1, s.mult);
+        s.score.closePoints += closePts;
+        s.events.push({ type: 'close', points: closePts });
+      }
       s.holding = false;
-      s.mult = 0; // momentum is a controlled streak: releasing resets it
+      // Momentum survives a short dodge: it resets after GRACE_TICKS off the dive.
+      if (s.mult > 0) s.graceUntil = s.tick + GRACE_TICKS;
       s.stats.releases++;
+      Advanced.release(s);
       if (s.cfg.mechanics.undo) {
         // Bank a rewind point: the exact state at this release.
         s.undoSnap = {
@@ -350,6 +402,7 @@
           mult: s.mult, bestMult: s.bestMult, charge: s.charge,
           score: clone(s.score), stats: clone(s.stats), rngState: rng.state
         };
+        if (s.cfg.advanced && s.coasting) s.undoSnap.coasting = true;
       }
       s.events.push({ type: 'release' });
     } else if (type === 'resign') {
@@ -365,6 +418,11 @@
       s.mult = u.mult; s.bestMult = u.bestMult; s.charge = u.charge;
       s.score = clone(u.score); s.stats = clone(u.stats);
       s.holding = false;
+      if (s.mult > 0) s.graceUntil = s.tick + GRACE_TICKS;
+      else delete s.graceUntil;
+      if (u.coasting) s.coasting = true;
+      else delete s.coasting;
+      delete s.parked;
       s.undoSnap = null; // one rewind per banked release
       s.elapsedMs = elapsedMsOf(s.tick);
       s.events.push({ type: 'undo' });
@@ -386,7 +444,7 @@
       s.score.multBonus = s.bestMult * MULT_WIN_BONUS;
       s.score.chargeBonus = s.charge * CHARGE_WIN_BONUS;
     }
-    s.score.total = s.score.breakPoints + s.score.passPoints + s.score.overdrivePoints +
+    s.score.total = s.score.breakPoints + s.score.passPoints + s.score.overdrivePoints + s.score.closePoints +
       s.score.timeBonus + s.score.multBonus + s.score.chargeBonus;
   }
 
@@ -417,11 +475,13 @@
     TERMINAL: TERMINAL,
     INVALID: INVALID,
     MAX_MULT: MAX_MULT,
+    GRACE_TICKS: GRACE_TICKS,
     LAYER_UNITS: LAYER_UNITS,
     SECTOR_UNITS: SECTOR_UNITS,
     BREAK_BASE: BREAK_BASE,
     PASS_PT: PASS_PT,
     OVERDRIVE_PT: OVERDRIVE_PT,
+    CLOSE_PT: CLOSE_PT,
     elapsedMsOf: elapsedMsOf,
     fallSpeedOf: fallSpeedOf,
     createGame: createGame,

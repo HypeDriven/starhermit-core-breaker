@@ -100,3 +100,24 @@ test('an imported document replaces the live one only when valid', () => {
   assert.equal(S.importWrapped(browserSave((d) => { d.totals.rounds = 9; })), true);
   assert.equal(S.getTotals().rounds, 9);
 });
+
+test('legacy overdrive unlocks the first facet, and new records survive saves and merges', () => {
+  mem.clear();
+  const archived = browserSave((d) => { d.achievements.overdrive = 17; });
+  assert.equal(S.importWrapped(archived), true);
+  assert.equal(S.getRunRewards().overdrivesInDive, 1);
+  assert.equal(S.checkSetting('facet', 'kite'), 'kite');
+  assert.equal(S.checkSetting('facet', 'unrecognized'), undefined);
+
+  const cfg = require('../js/content.js').SCORE_CHASE;
+  const state = { cfg, depth: 21, terminal: { reason: 'armor-impact', won: false }, score: { overdrives: 3 } };
+  assert.deepEqual(S.recordRunRewards(state), ['prism']);
+  assert.deepEqual(S.recordRunRewards(state), []);
+  const saved = S.getRunRewards();
+  S.load();
+  assert.deepEqual(S.getRunRewards(), saved);
+  const other = S.emptyDoc();
+  other.runRewards = { weekendWon: true, overdrivesInDive: 0, depths: {} };
+  assert.equal(S.mergeWrapped(S.wrap(other)), true);
+  assert.deepEqual(S.getRunRewards(), { ...saved, weekendWon: true });
+});

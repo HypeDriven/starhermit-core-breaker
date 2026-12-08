@@ -8,15 +8,15 @@ until 120 Hold to smash
 frames 10
 save lesson-1-intro
 click Start
-# t1 (seed 9001): core-reached at tick 96, 1 commands, score 210 (a tick early 210 core-reached, late 210 core-reached)
+# t1 (seed 9001): core-reached at tick 352, 1 commands, score 2260 (a tick early 2260 core-reached, late 2260 core-reached)
 frames 5
 until 300 =1
 frames 44
 hold Space
-until 400 Core Reached!
+until 900 Core Reached!
 release Space
 frames 10
-expect 210
+expect 2,260
 frames 30
 click Next Stage
 until 120 Release for armor
@@ -86,7 +86,7 @@ until 120 Second chances
 frames 10
 save lesson-5-intro
 click Start
-# t5 (seed 9005): core-reached at tick 135, 4 commands, score 235 (a tick early 235 core-reached, late 235 core-reached)
+# t5 (seed 9005): core-reached at tick 131, 4 commands, score 330 (a tick early 330 core-reached, late 330 core-reached)
 frames 5
 until 300 =1
 frames 44
@@ -100,7 +100,7 @@ hold Space
 until 400 Core Reached!
 release Space
 frames 10
-expect 235
+expect 330
 frames 30
 click Exit to Title
 until 120 Daily Challenge

@@ -22,8 +22,13 @@ export function usedKeys() {
   for (const th of Content.THEMES) keys.add(th.name);
   for (const l of Content.JOURNEY) { keys.add(l.name); if (l.intro) keys.add(l.intro); }
   for (const c of Content.CHALLENGES) { keys.add(c.name); keys.add(c.intro); }
-  for (const p of Content.PRACTICE) keys.add(p.name);
+  for (const p of Content.PRACTICE) { keys.add(p.name); if (p.intro) keys.add(p.intro); }
   keys.add(Content.SCORE_CHASE.name); keys.add(Content.SCORE_CHASE.intro);
+  keys.add(Content.ADVANCED_SCORE_CHASE.name); keys.add(Content.ADVANCED_SCORE_CHASE.intro);
+  const Rewards = require('../js/run-rewards.js');
+  for (const facet of Rewards.FACETS) keys.add(facet.name);
+  const weekend = Rewards.weekendConfig(Date.UTC(2026, 11, 5), Content.CONTENT_VERSION);
+  keys.add(weekend.name); keys.add(weekend.intro);
   keys.add(Content.dailyConfig('2026-10-16').intro);
   for (const l of Content.tutorialLessons()) { keys.add(l.title); keys.add(l.text); }
   for (const a of Content.ACHIEVEMENTS) { keys.add(a.name); keys.add(a.desc); }

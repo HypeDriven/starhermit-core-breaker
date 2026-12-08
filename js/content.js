@@ -15,7 +15,7 @@
 })(typeof self !== 'undefined' ? self : this, function (RNG) {
   'use strict';
 
-  var CONTENT_VERSION = 1;
+  var CONTENT_VERSION = 2;
 
   // ---------- themes (cosmetic only: materials, light, ambience) ----------
   var THEMES = [
@@ -46,9 +46,9 @@
   // [id, name, seed, layers, sectors, armorPct, gapPct, rotSpeed, fallSpeed,
   //  chargeMax, timeLimitSec, parTimeSec, parMult, themeIdx, intro]
   var J = [
-    ['j01','First Descent',   101, 6, 6, 0,    0,    0, 30, 0,  0, 16, 3, 0,'Hold anywhere (or hold Space) to smash down to the core.'],
-    ['j02','Crystal Veins',   102, 7, 6, 0,    0,    6, 30, 0,  0, 20, 3, 0,'The shaft rotates now. Safe crystal breaks under the striker.'],
-    ['j03','First Armor',     103, 7, 6, 0.14, 0,    6, 32, 5,  0, 24, 3, 0,'Dark spiked segments are armored — release before you land on one, wait, then hold again.'],
+    ['j01','First Descent',   101, 10, 6, 0,    0,    0, 30, 0,  0, 16, 3, 0,'Hold anywhere (or hold Space) to smash down to the core.'],
+    ['j02','Crystal Veins',   102, 7, 6, 0.14, 0,    6, 30, 0,  0, 20, 3, 0,'Dark spiked segments are armored — release before you land on one, wait, then hold again.'],
+    ['j03','First Armor',     103, 7, 6, 0.18, 0,    7, 32, 5,  0, 24, 3, 0,'Releasing resets your ×multiplier unless you hold again within half a second. Quick dodges keep long streaks and beat par.'],
     ['j04','Open Seams',      104, 8, 6, 0.12, 0.15, 6, 32, 5,  0, 26, 3, 0,'Missing segments are gaps: you fall straight through and keep your streak.'],
     ['j05','Charge Up',       105, 8, 6, 0.18, 0.10, 7, 34, 4,  0, 26, 4, 0,'Every safe break builds charge. A full charge lets you smash one armored segment.'],
     ['j06','Steady Rotation', 106, 9, 6, 0.16, 0.12, 8, 34, 5,  0, 28, 4, 0,''],
@@ -154,7 +154,29 @@
     { id: 'intense', name: 'Intense',
       layers: 22, sectors: 9, armorPct: 0.34, gapPct: 0.15, rotSpeed: 15, fallSpeed: 52,
       chargeMax: 5, timeLimitSec: 0, par: { timeSec: 50, mult: 7 },
-      mechanics: { undo: true, hint: true }, endless: false }
+      mechanics: { undo: true, hint: true }, endless: false },
+    { id: 'crystal-timing', name: 'Crystal Timing',
+      layers: 9, sectors: 6, armorPct: 0.22, gapPct: 0.14, rotSpeed: 8, fallSpeed: 36,
+      chargeMax: 3, timeLimitSec: 0, par: { timeSec: 32, mult: 5 },
+      mechanics: { undo: true, hint: true }, endless: false, startAngle: 540,
+      intro: 'Release late to coast onto crystal or rebound off an armor edge. Purple plates only yield to a rebound.',
+      advanced: { counterSpinLayers: [2, 4], sealedLayers: [7] },
+      forceLayers: [
+        [0, 0, 0, 0, 1, 1], [1, 0, 0, 0, 1, 0], [3, 0, 0, 1, 0, 3],
+        [0, 0, 1, 0, 2, 1], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0], [1, 1, 1, 1, 1, 1], [0, 0, 2, 0, 1, 0]
+      ] },
+    { id: 'shaft-gauntlet', name: 'Shaft Gauntlet',
+      layers: 12, sectors: 6, armorPct: 0.19, gapPct: 0.1, rotSpeed: 9, fallSpeed: 43,
+      chargeMax: 3, timeLimitSec: 0, par: { timeSec: 35, mult: 6 },
+      mechanics: { undo: true, hint: true }, endless: false,
+      intro: 'Clear three short shafts in one dive. Your score, streak, and charge carry through every gate.',
+      advanced: { checkpoints: [4, 8], counterSpinLayers: [2, 6, 10], sealedLayers: [7] },
+      forceLayers: [
+        [0, 2, 0, 0, 1, 0], [0, 0, 1, 0, 0, 0], [0, 0, 0, 1, 0, 0], [0, 2, 0, 0, 1, 0],
+        [0, 1, 0, 2, 0, 0], [0, 0, 0, 1, 0, 2], [0, 0, 0, 2, 0, 0], [1, 1, 1, 1, 1, 1],
+        [0, 0, 0, 0, 1, 0], [0, 0, 2, 0, 3, 0], [0, 2, 0, 0, 0, 1], [0, 0, 0, 2, 0, 1]
+      ] }
   ].map(function (p) { p.version = CONTENT_VERSION; p.kind = 'practice'; return p; });
 
   // ---------- score chase ruleset (endless) ----------
@@ -165,6 +187,11 @@
     mechanics: { undo: false, hint: false }, endless: true, theme: 'void',
     intro: 'The shaft never bottoms out — armor thickens with depth. Play until you crash.'
   };
+  var ADVANCED_SCORE_CHASE = Object.assign({}, SCORE_CHASE, {
+    id: 'score-reactor', name: 'Advanced Endless Shaft',
+    intro: 'Endless descent with crystal parking, rebounds, and counter-spinning rings.',
+    advanced: { counterSpinEvery: 4, bounceEvery: 5 }
+  });
 
   // ---------- daily ----------
   // One immutable ruleset per UTC day, derived purely from the date string.
@@ -204,12 +231,12 @@
   function tutorialLessons() {
     return [
       { id: 't1', title: 'Hold to smash',
-        text: 'Press and hold anywhere (or hold Space) to dive. The striker smashes through bright crystal. Break all three layers to reach the core.',
+        text: 'Hold anywhere (or hold Space) to smash down to the core.',
         goal: { event: 'win', count: 1 },
         cfg: { id: 't1', version: CONTENT_VERSION, kind: 'tutorial', seed: 9001,
-          layers: 3, sectors: 4, armorPct: 0, gapPct: 0, rotSpeed: 0, fallSpeed: 30,
+          layers: 14, sectors: 4, armorPct: 0, gapPct: 0, rotSpeed: 0, fallSpeed: 30,
           chargeMax: 0, timeLimitSec: 0, par: null, mechanics: { undo: false, hint: false }, endless: false,
-          forceLayers: [row(S.SAFE, 4), row(S.SAFE, 4), row(S.SAFE, 4)] } },
+          forceLayers: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map(function () { return row(S.SAFE, 4); }) } },
       { id: 't2', title: 'Release for armor',
         text: 'Dark spiked segments are armored — landing on one ends the dive. Release to hover, let a safe segment rotate under the striker, then hold again. Releasing slowly costs your descent progress.',
         goal: { event: 'win', count: 1 },
@@ -261,6 +288,7 @@
     CHALLENGES: CHALLENGES,
     PRACTICE: PRACTICE,
     SCORE_CHASE: SCORE_CHASE,
+    ADVANCED_SCORE_CHASE: ADVANCED_SCORE_CHASE,
     ACHIEVEMENTS: ACHIEVEMENTS,
     dailyConfig: dailyConfig,
     utcDateString: utcDateString,

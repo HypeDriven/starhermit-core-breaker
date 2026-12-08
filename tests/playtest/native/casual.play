@@ -1,0 +1,63 @@
+# viewport 1024x640@1
+# casual, 2 minutes: Play, win a round, then mash to lose, retry
+until 300 Play
+frames 20
+save 01-title
+click =Play
+until 120 Hold to smash
+frames 10
+save 02-l1-intro
+click Start
+frames 20
+save 03-countdown
+until 300 =1
+frames 44
+save 04-l1-start
+hold Space
+frames 30
+save 05-l1-dive
+frames 45
+save 06-l1-dive2
+until 900 Core Reached!
+release Space
+frames 40
+save 07-l1-win
+click Next Stage
+until 120 Release for armor
+frames 10
+save 08-l2-intro
+click Start
+until 300 =1
+frames 44
+save 09-l2-start
+hold Space
+frames 30
+save 10-l2-hold
+frames 30
+save 11-l2-hold2
+frames 30
+save 12-l2-hold3
+frames 30
+save 13-l2-hold4
+frames 40
+save 14-l2-hold5
+frames 60
+save 15-l2-hold6
+release Space
+frames 60
+save 16-l2-outcome
+click Retry
+until 300 =1
+frames 44
+hold Space
+until 200 ARMOR
+release Space
+frames 20
+save 17-l2-hover
+until 300 safe crystal
+save 18-l2-safe
+hold Space
+frames 50
+release Space
+frames 30
+save 19-l2-retry-outcome

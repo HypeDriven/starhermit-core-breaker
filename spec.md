@@ -10,8 +10,8 @@
 |---|---|
 | Genre | One-button timing action (hold/release), score attack |
 | Players | 1, offline-capable; scores compared on device-local boards (plus the platform board when signed in) |
-| Session | A round lasts 5–60 s (3-layer lessons to the 40-layer Long Core); a typical sitting is 5–15 min of retries and next-stage chaining |
-| Platforms | The StarHermit engine 1.55.0 (host API 1.55): natively in the StarHermit client and in browsers through the engine's web runtime; keyboard, mouse, touch and gamepad |
+| Session | A round lasts 5–60 s (3-to-14-layer lessons to the 40-layer Long Core); a typical sitting is 5–15 min of retries and next-stage chaining |
+| Platforms | The StarHermit engine 1.59.0 (host API 1.59): natively in the StarHermit client and in browsers through the engine's web runtime; keyboard, mouse, touch and gamepad |
 | Rendering | `starhermit:scene` (three.js-like) for the shaft; every menu, the HUD and the dialogs on `starhermit:ui` (immediate mode, styled from the converted CSS) |
 | Simulation | Pure deterministic rules engine, fixed 60 Hz tick (the runtime's fixed steps), integer fixed-point; replays hash-verifiable (`server.js`) |
 
@@ -19,7 +19,7 @@
 
 | Path | Responsibility |
 |---|---|
-| `starhermit.txt` | Manifest: name, owner, `server=score-script.js`, cover, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, `control.*` keys, `engine.group.*`, `engine.gamepad.*` |
+| `starhermit.txt` | Manifest: name, owner, `server=score-script.js`, cover, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.59.0`, `engine.minor=59`, capabilities `platform,storage,clipboard`, `control.*` keys, `engine.group.*`, `engine.gamepad.*` |
 | `index.html`, `starhermit-files.json` | The engine's web loader and file index, written by `npm run package` (`starhermit package --web .`); never edited by hand |
 | `native/main.ts` | Entry: the screen/overlay state machine, the round lifecycle on fixed steps (countdown, ticks, the 900 ms settle), hold/release/undo commands with their replay log, lesson goals, results, progression, achievements, the Score Chase device board, input routing, lifecycle |
 | `native/screens.ts` | Every screen, overlay, the HUD, hint pill, captions, toast and the action tray on `starhermit:ui`; layouts by window size; drawn glyphs (★, lock, ♪, ∞); the key art and results art |
@@ -44,7 +44,7 @@
 ## 2. Vision and design pillars
 
 1. **One finger, two verbs.** The whole game is hold and release. Rules in: anything that makes holding longer or releasing earlier a meaningful choice (momentum, charge, hover decay). Rules out: aiming, steering, second buttons, multi-touch, combos that need more than timing.
-2. **Momentum is a promise you keep.** The score comes from unbroken streaks (×1…×8) and releasing resets them to zero. Rules in: gaps that preserve the streak, overdrive that lets a full charge blast through armor without releasing. Rules out: soft penalties for releasing; the streak reset is total and visible.
+2. **Momentum is a promise you keep.** The score comes from unbroken streaks (×1…×8) and releasing for more than half a second resets them to zero. Rules in: gaps that preserve the streak, overdrive that lets a full charge blast through armor without releasing. Rules out: soft penalties for releasing; the streak reset is total and visible.
 3. **Hovering costs depth.** Releasing is never free: the striker climbs back while hovering (`recover` in `rules.js simulate`). Rules in: timing pressure without a health bar. Rules out: hovering as a safe idle; timers as the only pressure.
 4. **The shaft is the hero.** The camera frames the rotating ring of segments; every state change (break, pass, overdrive, crash, core) happens on that ring with a burst and a sound. Rules in: readable segment colours that survive high contrast, particles that never hide the next layer. Rules out: UI chrome competing with the ring, post-processing that the design depends on.
 5. **Every run is a proof.** Seeds, integer physics and an ordered command log make every round replayable; a verifier (`server.js`) accepts a score only if it can reproduce the final hash. Rules in: daily seeds shared by everyone, practice seeds that are random and therefore unranked. Rules out: client-trusted scores, hidden modifiers.
@@ -53,7 +53,7 @@
 
 **Target player.** Someone who likes short, tense, retry-heavy arcade rounds on a phone or between tasks on desktop; no genre knowledge assumed.
 
-**First 60 seconds.** Title → **Play**. For a brand-new pilot (`totals.rounds === 0` and lesson `t1` not done) Play opens Learn lesson 1 instead of Journey (`native/main.ts openPlay`). The intro dialog states the lesson in one paragraph and the exact meta ("3 layers · 4 sectors · no charge cell · no undo · no hints · unranked"). Start → 3-2-1 countdown in the hint pill with beeps → the hint pill reads "safe crystal · 1.1s" → the player holds and shatters three layers → "Core Reached!" with a component breakdown. Each later lesson adds one rule (armor, gaps, charge/overdrive, undo) and only completes when the player performs the action (`goal.event` in `content.js tutorialLessons`). Journey stage intros repeat the one-line teaching for a new mechanic (j03 armor, j04 gaps, j05 charge, j14 small cell, j15 timer).
+**First 60 seconds.** Title → **Play**. For a brand-new pilot (`totals.rounds === 0` and lesson `t1` not done) Play opens Learn lesson 1 instead of Journey (`native/main.ts openPlay`). The intro dialog states the lesson in one paragraph and the exact meta ("14 layers · 4 sectors · no charge cell · no undo · no hints · unranked"). Start → 3-2-1 countdown in the hint pill with beeps → the hint pill reads "safe crystal · 1.1s" → the player holds and shatters all fourteen layers → "Core Reached!" with a component breakdown. Each later lesson adds one rule (armor, gaps, charge/overdrive, undo) and only completes when the player performs the action (`goal.event` in `content.js tutorialLessons`). Journey stage intros repeat the one-line teaching for a new mechanic (j03 armor, j04 gaps, j05 charge, j14 small cell, j15 timer).
 
 **Session shape.** Chain of 10–40 s rounds: intro → countdown → dive → results → Retry / Next Stage. Journey unlocks strictly in order; Daily is one seed per UTC day; Score Chase is an endless run to the first crash.
 
@@ -74,15 +74,17 @@
 - SAFE: `mult = min(8, mult+1)`, `+25·mult` (`BREAK_BASE`), `charge = min(chargeMax, charge+1)`, depth++.
 Every generated layer contains at least one non-armor segment (`generateLayer`), so no layer is a soft lock.
 
-**Release.** `mult = 0`, and in modes with `mechanics.undo` a snapshot (`undoSnap`) of tick/angle/depth/fall/mult/charge/score/stats/rng is banked.
+**Release.** Momentum survives for 30 ticks (`GRACE_TICKS`): a press inside that window keeps `mult`, otherwise it drops to 0. Undo restores the banked momentum with a fresh window. Also, in modes with `mechanics.undo` a snapshot (`undoSnap`) of tick/angle/depth/fall/mult/charge/score/stats/rng is banked.
 
-**Undo.** Legal only when `undoSnap` exists; restores that snapshot, sets `holding=false`, clears the snapshot (one rewind per release). Undo is logged and replayed like any command.
+**Close call.** A release at most 8 ticks before a fatal armor landing scores 50 points × momentum, once per layer. Score Chase opens on two all-crystal layers.
+
+**Undo.** Legal when `undoSnap` exists, also after a fatal armor hit (the Dive Over screen offers it); restores that snapshot, sets `holding=false`, clears the snapshot (one rewind per release). Undo is logged and replayed like any command.
 
 **Terminal states (`TERMINAL`).** `core-reached` (won; `depth ≥ layers` in non-endless), `armor-impact`, `time-up`, `resigned`. Endless configs never win; `ensureLayers` keeps 8 layers generated ahead and armor probability ramps `armorPct + depth·0.004`, capped at 0.55.
 
 **Score (`finalizeScore`).** `total = breakPoints + passPoints + overdrivePoints + timeBonus + multBonus + chargeBonus`; the three bonuses are awarded only on a win: `timeBonus = floor((par.timeSec·1000 − elapsedMs)/1000)·5` if positive, `multBonus = bestMult·20`, `chargeBonus = charge·15`. Mid-round the HUD shows only the first three components (`native/main.ts liveScore`).
 
-**Worked example (Journey j01 "First Descent": 6 layers, all safe, fallSpeed 30, no charge cell, par 16 s, hold from tick 0).** Layers land after 34, 31, 30, 27, 27 and 25 ticks (speed 30→40 as momentum climbs) = 174 ticks = 2 900 ms. Breaks: 25·(1+2+3+4+5+6) = **525**. Time bonus: floor(13.1)·5 = **65**. Momentum bonus: 6·20 = **120**. Charge bonus 0. **Total 710**, par beaten (2 stars). This is exactly what `tests/native/journey-stage.play` expects (the planned dive holds from tick 1).
+**Worked example (Journey j01 "First Descent": 10 layers, all safe, fallSpeed 30, no charge cell, par 16 s, hold from tick 0).** The core is reached after about 265 ticks (4.4 s). Breaks: 25·(1+2+…+8+8+8) = **1300**. Time bonus: floor(11.6)·5 = **55**. Momentum bonus: 8·20 = **160**. **Total 1515**, par beaten (2 stars). This is what `tests/native/journey-stage.play` expects.
 
 **Tie-breaks.** Server boards sort by score desc, then lower `durationMs`, then earlier submission (`server.js submitScore`). Local Score Chase board: score desc, then earlier time.
 
@@ -97,11 +99,12 @@ Every generated layer contains at least one non-armor segment (`generateLayer`),
 | Mode | Entry | Content | Undo / hints | Ranking |
 |---|---|---|---|---|
 | Learn | Title **Learn**; also **Play** for new pilots | 5 forced-layout lessons `t1–t5`, each with an event goal; next unfinished lesson opens first | per lesson | unranked, never submitted |
-| Journey | **Journey** grid or **Play** (first unfinished stage) | 40 authored stages `j01–j40`, 6→32 layers, 6→10 sectors, armor 0→40 %, rotSpeed 0→17, fallSpeed 30→62; mastery stages j10/j20/j30/j40 (gold border); timers on j15, j20, j25, j30, j35, j40 | on / on | local best per board `journey`; submitted to server board `journey` |
+| Journey | **Journey** grid or **Play** (first unfinished stage) | 40 authored stages `j01–j40`, 7→32 layers (stage 1 has 10), 6→10 sectors, armor 0→40 %, rotSpeed 0→17, fallSpeed 30→62; mastery stages j10/j20/j30/j40 (gold border); timers on j15, j20, j25, j30, j35, j40 | on / on | local best per stage (`journey-<id>`); submitted to server board `journey` |
 | Daily | **Daily Challenge** | `dailyConfig(date)`: layers 12–18, sectors 7–9, armor 18–30 %, 7-day rotation of parameters, timer only on `rot === 6`; countdown to next UTC day uses server offset when signed in | off / on | local `dailies[date]` |
-| Practice | **Practice** | Calm / Standard / Intense presets, random seed, theme picker | on / on | local best only (`practice-<id>`); never submitted |
+| Practice | **Practice** | Calm, Standard, and Intense presets, Crystal Timing with parking and rebounds, and Shaft Gauntlet with three connected shafts | on / on | local best only (`practice-<id>`). Never submitted. |
 | Challenges | **Challenges** | c1 Blitz Shaft (42 s), c2 Plated Descent (46 % armor), c3 Raw Crystal (no charge cell), c4 Narrow Bands (5 sectors, rot 18), c5 The Long Core (40 layers, undo on), c6 Glass Gauntlet (no assists) | per challenge | local best |
-| Score Chase | **Score Chase** | `SCORE_CHASE` endless ruleset, armor ramps with depth | off / off | local top-25 board (`corebreaker.scoreboard.v1`); signed in, also the platform `high-score` board |
+| Score Chase | **Score Chase** | Standard and Advanced endless shafts with a best-depth marker for each ruleset | off / off | Standard uses the local top-25 board and the signed-in `high-score` board. Advanced tracks depth separately. |
+| Weekend Event | **Weekend Event** | A seeded shaft opens on Saturday at 00:00 UTC. Reaching its core unlocks the Weekend Comet facet. | off / on | Event clears unlock a cosmetic striker shape. |
 
 **Stars and unlocks.** Winning a journey stage gives 1 star, beating `par.timeSec` gives 2 (`Session.recordJourney`). Stage N+1 unlocks when stage N has ≥ 1 star. Total stars unlock themes: Abyssal Violet 0, Glacial Deep 10, Ember Reactor 25, Verdant Core 45, Solar Forge 70. Themes are cosmetic (palette only) and apply to Practice via the theme picker; journey/challenge/daily stages carry their own theme.
 
@@ -126,9 +129,9 @@ Actions are declared in `starhermit.txt` (players rebind keys and pads in the ru
 
 **Toggle mode.** Settings → "Toggle instead of hold" turns every dive input into tap-to-toggle; the tray button relabels to **TAP TO DIVE**.
 
-**Input locking.** Presses are ignored while paused, during the countdown, while any overlay is open, or after a terminal state; releases are honoured even with an overlay open so a hold never sticks. Every press/release carries a monotonically increasing id `c<n>` and the rules reject no-op transitions. A key that opened a screen does not also close it (same-frame guard); dive keys clear UI focus so Space/Enter never activate a menu button during play.
+**Input locking.** A hold that starts during the countdown dives as the countdown ends. Presses are ignored while paused, while any overlay is open, or after a terminal state; releases are honoured even with an overlay open so a hold never sticks. Every press/release carries a monotonically increasing id `c<n>` and the rules reject no-op transitions. A key that opened a screen does not also close it (same-frame guard); dive keys clear UI focus so Space/Enter never activate a menu button during play.
 
-**Feedback per input.** Press: striker emissive brightens, the hold button gains its held glow, the dive cue, caption "dive start". Release: striker dims, hover cue, caption "hover", momentum resets to ×0. Undo: rewind cue, announcement "Rewound to your last release." Menu buttons: the UI tick.
+**Feedback per input.** Press: striker emissive brightens, the hold button gains its held glow, the dive cue, caption "dive start". Release: striker dims, hover cue, caption "hover", momentum resets to ×0 unless the dive resumes within half a second. Undo: rewind cue, announcement "Rewound to your last release." Menu buttons: the UI tick.
 
 ## 7. Screens and UI flow (`native/main.ts`, `native/screens.ts`)
 
@@ -136,7 +139,7 @@ Actions are declared in `starhermit.txt` (players rebind keys and pads in the ru
 
 **Screens.** Title (over the key art: logo, tagline, six mode buttons, Learn / Settings / How to Play, Sign in with StarHermit for guests or Invite a friend when signed in, progress line, account line). Journey (auto-fill grid of 40 stage buttons, 64 px minimum, drawn stars / lock / dot, gold border for mastery, locked stages disabled). Practice (preset list with best, theme select). Challenges (list with intro and best). Daily (date, parameters, status, countdown to the next UTC day, Dive button). Score Chase (description, best, the platform board when signed in, the device top-10, Start).
 
-**Overlays.** Intro (name, text, meta, Start / Cancel), Pause (Resume, Restart, Settings, How to Play, Leave Round), Results (headline, outcome art, reason / time / par, breakdown, progress with drawn stars, leaderboard line, replay hash, Retry / Next Stage / Exit to Title), Settings (the game's options and a link to the runtime's Options), How to Play (six rule cards, controls from the current bindings).
+**Overlays.** Intro (name, text, meta, Start / Cancel), Pause (Resume, Restart, Settings, How to Play, Leave Round), Results (headline, outcome art, reason / time / par, breakdown, progress with drawn stars, leaderboard line, Retry / Next Stage / Exit to Title), Settings (the game's options and a link to the runtime's Options), How to Play (six rule cards, controls from the current bindings).
 
 **Play layout.** HUD across the top over a dark band (Score, Best, Depth — `n/∞` drawn for endless — Time when a timer exists, red under 10 s, Momentum, Charge pips), Undo and Pause at the top end (under the stats when the row has no room), the objective line below. Hint pill centred above the tray (it shows the 3-2-1 countdown numerals). Caption line between them. Action tray at the bottom: **HOLD TO DIVE** and Undo, reversed for the left-handed tray. The shaft fills the window underneath.
 
@@ -145,6 +148,10 @@ Actions are declared in `starhermit.txt` (players rebind keys and pads in the ru
 ## 8. Art direction
 
 **Hero.** The rotating ring of segments at the striker's height, lit by a theme-tinted key light, a hemisphere fill, an accent rim light from behind, a point light at the striker's centre (brighter while holding) and a warm point light over the golden core; camera at (0, 4.6, 9.2) looking at (0, −1.2, 0), drifting down up to 1.2 units with depth. The core, and a faint energy beam rising from it to just under the striker, travel with the shaft.
+
+**Reading the dive.** The next layer sits below the striker and rises to meet it at landing. The plates close the ring, the plate to be hit is lit, a ring on it marks the predicted landing spot (white safe, red fatal), and a gold ring around the striker shrinks through the momentum grace window.
+
+A shaft that does not rotate starts with a plate centred under the striker. Undo buttons appear only in modes with undo. The camera looks below the striker so several layers ahead are visible. Lesson 1 is a 14-layer all-crystal drop.
 
 **Graphics.** ACES filmic tone mapping. Effects per graphics level: key-light shadows (the directional light's shadow distance covers the rendered window); image-based lighting from `new RoomEnvironment(renderer)` through `PMREMGenerator.fromScene` as `scene.environment` with the browser build's per-material `envMapIntensity` (crystal 0.55, armour 1.1, striker 0.3); detailed surfaces (bevelled `RoundedBoxGeometry` segments; crystal is a clear-coated `MeshPhysicalMaterial` with a procedural facet-noise map and glowing fracture veins as its emissive map; armour is brushed clear-coated metal with panel seams, rivets and a glowing warning-chevron band; plain surfaces are boxes, armour flat-shaded); `renderer.ao` (GTAO contact darkening); `renderer.bloom` (strength 0.144, the r160 page's 0.38 squared for r185 bloom at minor 38, radius 0.35, threshold 0.9: striker, core, charged pips, shard bursts, veins, chevrons); `renderer.grade` on clamped linear light before output, as the page's pass before OutputPass (S-curve 0.22, saturation 1.12, cool shadows / warm highlights, vignette 0.28); `renderer.antialias` (FXAA, SMAA or MSAA); shard bursts (additive octahedra, HDR-bright); an animated surround (a gridded cylindrical wall scrolling with descent, rising motes, a pulsing core and beam). The runtime's Options own the level (Auto from the device), render scale, adaptive resolution, the frame-rate limit and readout; the engine-owned effects (shadows and their map size, AO resolution and samples, bloom resolution, the grade, anti-aliasing) are the level's own (`levelSettings()`, the table every StarHermit game reads), the game's art columns follow the level's quality tier (the browser build's four presets), and the mote and shard counts scale by the level's particle budget against the tier's anchor level (quantum, molecular, terrestrial, galactic; ≤ 4×). Light intensities are three.js's divided by π. Canvas textures are drawn with `starhermit:canvas` (the veins' glow is a wider faint stroke under the bright one, as the canvas has no `shadowBlur`).
 
@@ -249,7 +256,7 @@ Nine locales ship: **en-US, en-GB, es-419, es-ES, de-DE, fr-FR, fr-CA, pt-BR, it
 
 - **Module boundaries.** `rules.js`, `content.js` and `rng.js` are unchanged UMD shared with the tests and `server.js`, loaded by `loadClassic` with `strings.js`, `i18n.js` and `session.js`. `native/main.ts` changes game state only through `Rules.applyCommand`; `render.ts` reads snapshots and never writes them.
 - **Loop.** `setFixedRate(60)`; each fixed step of an active, unpaused round applies `{type:'wait', atTick: tick+1}`; the countdown (42 steps a numeral) and the settle (54 steps) count steps too, so play scripts replay exactly. Input commands are applied at the current tick, so the log is exact and replayable. `onRender` builds the UI, decides queued pointer presses, then draws the scene.
-- **Replay envelope.** `{v:1, contentVersion, cfg, seed, log, hash, score, atMs}` saved as `lastReplay`; the results print hash, seed and command count.
+- **Replay envelope.** `{v:1, contentVersion, cfg, seed, log, hash, score, atMs}` saved as `lastReplay`; the results do not print it. A loss shows the depth reached, zero score rows are hidden, Next Stage (wins only) is the primary button, and the results take keyboard focus after 0.6 s so a tapping player does not skip them. Journey bests are kept per stage (`journey-<id>`); "par beaten" shows only on wins. Achievement and unlock toasts after a dive sit at the bottom of the screen. Journey stage 2 introduces armor.
 - **Rendering budget.** Windowed mesh pool (3 layers above, 12 below; ≤ 150 segment meshes), a shard pool created up to the level's budget (≤ 400), one wall, beam and mote cloud; light counts never change (the core light dims instead).
 
 ## 14. Testing and acceptance criteria
@@ -294,7 +301,7 @@ Nine locales ship: **en-US, en-GB, es-419, es-ES, de-DE, fr-FR, fr-CA, pt-BR, it
 
 - Shared cross-player leaderboards (global and friends-filtered) on the Daily and Challenge screens, beyond the Score Chase board.
 - Delivering achievements through the platform.
-- Per-stage HUD best in Journey and per-date daily boards.
+- Per-date daily boards.
 - Suppressing particle bursts under reduced motion.
 
 <!-- regional-localization:start -->
@@ -305,9 +312,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.59.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.59.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -317,4 +324,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+Slow devices use the engine’s resolution and quality budget at the lowest graphics levels. The 1.59 runtime also budgets shadow maps and post-processing buffers together according to the active graphics level and available GPU memory. Shaft rotation and descent interpolate between fixed steps, including when the shaft wraps around a full turn. Undo, pause, and results display the exact simulation pose.

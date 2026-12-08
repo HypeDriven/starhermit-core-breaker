@@ -39,16 +39,17 @@ import * as ui from "starhermit:ui";
 import { createImageBitmap, OffscreenCanvas } from "starhermit:canvas";
 import { requestSignIn } from "starhermit:platform";
 import * as audio from "./audio.ts";
-import { Content, Rules, Session } from "./classic.ts";
+import { AdvancedPhysics, Content, Rules, Session } from "./classic.ts";
 import { T, cfgName, currentLocale } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import {
-  app, canUndo, closeOverlay, countdownLeft, countingDown, dailyDate, doUndo, goBack, holdEnd, holdStart, holding, hudBest,
+  app, canUndo, closeOverlay, countdownLeft, countingDown, dailyDate, doUndo, goBack, rewindFatal, holdEnd, holdStart, holding, hudBest,
   liveScore, localBoard, nextStage, objectiveText, openIntro, openLearn, openOverlay, openPlay, pauseGame, playCfg, playCtx,
   playKind, playState, quitToTitle, reasonText, restart, resumeGame, retry, settings, showScreen, startDaily, startPlay,
-  startPractice, startScoreChase, toast,
+  startAdvancedScoreChase, startPractice, startScoreChase, startWeekend, toast,
 } from "./main.ts";
 import { COLORS, COLORS_HC } from "./style.ts";
+import { drawFacetPicker, facetName, rewardsModel } from "./run-rewards.ts";
 
 // ------------------------------------------------------------------ layout
 interface Layout { lw: number; lh: number; sc: number; wide: boolean; narrow: boolean; shortLand: boolean }
@@ -186,7 +187,7 @@ function firstLabel(): string | null {
   switch (app.overlay) {
     case "intro": return "btn-intro-start";
     case "pause": return "btn-resume";
-    case "results": return "btn-retry";
+    case "results": return app.results?.next ? "btn-next" : "btn-retry";
     case "settings": return "set-captions";
     case "help": return "btn-help-close";
     default: break;
@@ -205,7 +206,7 @@ function firstLabel(): string | null {
 function drawScreensImmediate(): void {
   const L = layoutNow();
   // A screen or overlay that just opened focuses its first (or primary) control once its layout settled.
-  if (app.focusNext && frame().frame - app.openedFrame >= 2) {
+  if (app.focusNext && frame().frame - app.openedFrame >= (app.overlay === "results" ? 36 : 2)) {
     const first = firstLabel();
     if (first) ui.setFocus(first);
     app.focusNext = false;
@@ -279,6 +280,7 @@ function menuScreen(L: Layout): void {
     case "challenge": challengeScreen(L); break;
     case "daily": dailyScreen(L); break;
     case "score": scoreScreen(L); break;
+    case "weekend": weekendScreen(L); break;
     default: break;
   }
 }
@@ -335,6 +337,7 @@ function titleScreen(L: Layout): void {
         { id: "btn-learn", text: T("Learn"), act: openLearn },
         { id: "btn-settings", text: T("Settings"), act: () => openOverlay("settings") },
         { id: "btn-help", text: T("How to Play"), act: () => openOverlay("help") },
+        { id: "btn-weekend", text: T("Weekend Event"), act: () => showScreen("weekend") },
       ], w, "center", short ? 8 : 10);
       const account: Btn[] = [];
       const link = platform.inviteLink();
@@ -485,7 +488,7 @@ function dailyScreen(L: Layout): void {
 }
 function scoreScreen(L: Layout): void {
   card("score", L, (w) => {
-    h2(T("Score Chase — Endless Shaft"), "score-h");
+    para(T("Score Chase — Endless Shaft"), w, "h2", "score-h");
     para(T("The shaft never bottoms out and armor thickens with depth. One dive, one score. No undo, no hints."), w, "body", "score-blurb");
     ui.row("score-best", () => {
       ui.style(__l10nStyle("small")).label(T("Your best:"));
@@ -507,7 +510,18 @@ function scoreScreen(L: Layout): void {
       if (!local.length && !platform.signedIn()) para(T("No dives yet. Yours will appear here; hosted boards compare with friends."), w, "board-row", "board-empty");
     }, { spacing: 2, width: w });
     button({ id: "btn-score-play", text: T("Start Endless Dive"), style: ["btn", "btn-primary"], act: startScoreChase }, w);
+    button({ id: "btn-advanced-score-play", text: T("Advanced Endless Shaft"), act: startAdvancedScoreChase }, w);
   }, { maxW: L.wide ? 720 : 640, outside: backButton("score") });
+}
+function weekendScreen(L: Layout): void {
+  const window = rewardsModel().weekendWindow(platform.nowMs());
+  card("weekend", L, w => {
+    h2(T("Weekend Event"), "weekend-heading");
+    para(T("Reach the weekend core to unlock the Comet facet."), w, "body", "weekend-reward");
+    para(window?.active ? T("Weekend shaft · {date} (UTC)", { date: window.date })
+      : T("The event opens Saturday at 00:00 UTC."), w, "small", "weekend-status");
+    if (window?.active) button({ id: "btn-weekend-play", text: T("Dive Weekend Shaft"), style: ["btn", "btn-primary"], act: startWeekend }, w);
+  }, { maxW: L.wide ? 720 : 640, outside: backButton("weekend") });
 }
 
 // ------------------------------------------------------------------ overlays
@@ -518,7 +532,7 @@ function introOverlay(L: Layout): void {
   card("intro", L, (w) => {
     h2(lesson ? T(lesson.title) : cfgName(cfg, playKind ?? ""), "intro-h");
     para(lesson ? T(lesson.text) : cfg.intro ? T(cfg.intro) : T("Reach the core at the bottom of the shaft."), w, "body", "intro-text");
-    const meta = [T("{n} layers", { n: cfg.layers }), T("{n} sectors", { n: cfg.sectors })];
+    const meta = [...(cfg.endless ? [] : [T("{n} layers", { n: cfg.layers })]), T("{n} sectors", { n: cfg.sectors })];
     if (cfg.timeLimitSec) meta.push(T("{n}s timer", { n: cfg.timeLimitSec }));
     meta.push(cfg.chargeMax ? T("charge cell ×{n}", { n: cfg.chargeMax }) : T("no charge cell"));
     meta.push(cfg.mechanics.undo ? T("undo on") : T("no undo"));
@@ -564,12 +578,16 @@ function resultsOverlay(L: Layout): void {
         },
       });
     }
+    if (!won) para(`${T("Depth")} ${s.depth}${playCfg?.endless ? "" : `/${playCfg?.layers}`}`, w, "res-total", "res-depth");
     para(`${cfgName(playCfg, playKind ?? "")} — ${reasonText(s.terminal!.reason)} · ${T("time {time}", { time: fmtTime(s.elapsedMs) })}${parMet ? ` · ${T("par beaten")}` : ""}`, w, "small", "res-reason");
+    for (const facet of R.unlocked) para(T("Striker facet unlocked: {name}", { name: facetName(facet) }), w, "small", `res-facet-${facet}`);
     const rows: [string, string][] = [
       [T("Breaks"), `${s.score.breaks} → ${fmtScore(s.score.breakPoints)}`],
       [T("Gap passes"), `${s.score.passes} → ${fmtScore(s.score.passPoints)}`],
       [T("Overdrives"), `${s.score.overdrives} → ${fmtScore(s.score.overdrivePoints)}`],
     ];
+    if (s.score.closeCalls) rows.push([T("Close calls"), `${s.score.closeCalls} → ${fmtScore(s.score.closePoints)}`]);
+    for (let i = rows.length - 1; i > 0; i--) if (rows[i]![1].startsWith("0 ")) rows.splice(i, 1);
     if (won) {
       rows.push([T("Time bonus"), fmtScore(s.score.timeBonus)]);
       rows.push([T("Momentum bonus"), `${fmtScore(s.score.multBonus)} ${T("(best ×{n})", { n: s.bestMult })}`]);
@@ -608,12 +626,12 @@ function resultsOverlay(L: Layout): void {
       para(lb === "posting" ? T("starhermit.leaderboardPosting") : !lb.posted ? T("starhermit.leaderboardNotPosted")
         : lb.rank ? T("starhermit.leaderboardRank", { rank: lb.rank }) : T("starhermit.leaderboardPosted"), w, "small", "res-leaderboard");
     }
-    para(T("Replay hash {hash} · seed {seed} · {n} commands", { hash: R.replay.hash.toString(16), seed: R.replay.seed, n: R.commands }), w, "small", "res-replay");
   }, {
     maxW: 560, overlay: true,
     footer: (w) => {
-      const list: Btn[] = [{ id: "btn-retry", text: T("Retry"), style: ["btn", "btn-primary"], act: retry }];
-      if (R.next) list.push({ id: "btn-next", text: T("Next Stage"), act: nextStage });
+      const list: Btn[] = [{ id: "btn-retry", text: T("Retry"), style: R.next ? ["btn"] : ["btn", "btn-primary"], act: retry }];
+      if (R.next) list.unshift({ id: "btn-next", text: T("Next Stage"), style: ["btn", "btn-primary"], act: nextStage });
+      if (!won && canUndo()) list.unshift({ id: "btn-rewind", text: T("Undo"), act: rewindFatal });
       list.push({ id: "btn-res-exit", text: T("Exit to Title"), act: quitToTitle });
       if (L.shortLand) flow("res-actions", list, w, "center");
       else menuCol("res-actions", list, w);
@@ -637,6 +655,7 @@ function settingsOverlay(L: Layout): void {
     check("timingAssist", T("Timing assist (stronger hints)"));
     ui.style(__l10nStyle("h3")).label(T("Theme"));
     themeSelect("set-theme", T("Practice theme"), w);
+    drawFacetPicker(w, settings.facet, Session.getRunRewards(), id => platform.setSetting("facet", id));
     // Volumes, mute, graphics, language, key bindings, text size, contrast and reduced motion are the runtime's Options.
     para(T("Sound, graphics, language, controls, text size, high contrast and reduced motion are in the StarHermit Options."), w, "small", "options-note");
     button({ id: "btn-options", text: T("Open Options"), act: () => __l10nOptions() }, Math.min(w, buttonWidth({ id: "", text: T("Open Options"), act: () => undefined })));
@@ -664,7 +683,7 @@ function helpOverlay(L: Layout): void {
       [T("Release for armor"), T("Dark spiked segments are armored. Landing on one ends the dive unless your charge cell is full. Release to hover and let a safe segment rotate in — hovering slowly bleeds descent progress.")],
       [T("Gaps"), T("Missing segments are gaps: you fall straight through, keep your streak, and gain a few points.")],
       [T("Charge & overdrive"), T("Safe breaks charge the striker. At full charge the next armored segment shatters too — an overdrive worth big points.")],
-      [T("Momentum"), T("Releasing resets your ×multiplier. Long controlled streaks win stages and beat par.")],
+      [T("Momentum"), T("Releasing resets your ×multiplier unless you hold again within half a second. Quick dodges keep long streaks and beat par.")],
       [T("Undo"), T("In relaxed modes each release banks a rewind point. Press U or Undo to return to your last release.")],
     ];
     cards.forEach(([h, p], i) => {
@@ -726,7 +745,7 @@ function playLayer(L: Layout): void {
       }
       stat("mult", T("Momentum"), `×${s.mult}`);
       const max = cfg.chargeMax || 0;
-      ui.column("stat-charge", () => {
+      if (max) ui.column("stat-charge", () => {
         ui.style(__l10nStyle("stat-lbl")).label(T("Charge"));
         ui.widget(T("Charge {n} of {max}", { n: s.charge, max }), {
           role: "image", size: { width: Math.max(14, max * 18 - 4), height: L.wide ? 28 : 22 },
@@ -750,13 +769,23 @@ function playLayer(L: Layout): void {
   const btnY = stacked ? 8 + statsH + 8 : 8;
   const btnR = ui.place("hud-buttons", stacked ? { anchor: "top-start", x: 12, y: btnY } : { anchor: "top-end", x: 12, y: 8 }, () => {
     ui.row("hud-buttons-row", () => {
-      button({ id: "btn-hud-undo", text: T("Undo"), disabled: !canUndo(), act: () => { doUndo(); ui.setFocus(null); } });
+      if (playCfg?.mechanics.undo) button({ id: "btn-hud-undo", text: T("Undo"), disabled: !canUndo(), act: () => { doUndo(); ui.setFocus(null); } });
       button({ id: "btn-hud-pause", text: T("Pause"), act: pauseGame });
     }, { spacing: 8 });
   });
   const objY = (stacked ? btnY + btnR.height / L.sc : Math.max(statsH, btnR.height / L.sc) + 8) + 6;
   ui.place("hud-objective", { anchor: "top-start", x: 12, y: objY }, () => {
-    para(objectiveText(), L.lw - 24, "hud-objective", "hud-objective");
+    ui.column("hud-objectives", () => {
+      para(objectiveText(), L.lw - 24, "hud-objective", "hud-objective");
+      const rules = s.cfg.advanced;
+      if (rules?.checkpoints) {
+        const n = 1 + rules.checkpoints.filter(depth => depth <= s.depth).length;
+        para(T("Shaft {n} of {total}", { n, total: rules.checkpoints.length + 1 }), L.lw - 24, "hud-objective", "shaft-number");
+      }
+      if (AdvancedPhysics.isSealed(s.cfg, s.depth)) para(T("Sealed ring · overdrive required"), L.lw - 24, "hud-objective", "ring-rule");
+      else if (AdvancedPhysics.isCounterSpin(s.cfg, s.depth)) para(T("Counter-spinning ring"), L.lw - 24, "hud-objective", "ring-rule");
+      if (app.ruleNotice && frame().time < app.ruleNotice.until) para(app.ruleNotice.text, L.lw - 24, "hud-objective", "rule-notice");
+    }, { spacing: 3 });
   });
 
   // The hint pill (and the countdown numerals in it).
@@ -787,7 +816,7 @@ function playLayer(L: Layout): void {
   const trayAnchor = L.shortLand ? (left ? "bottom-start" : "bottom-end") : "bottom";
   ui.place("tray", { anchor: trayAnchor, x: L.shortLand ? 12 : 0, y: 10 }, () => {
     ui.row("tray-row", () => {
-      const undoBtn = (): void => button({ id: "btn-tray-undo", text: T("Undo"), style: ["btn", { minWidth: 88 }], disabled: !canUndo(), act: () => { doUndo(); ui.setFocus(null); } });
+      const undoBtn = (): void => { if (playCfg?.mechanics.undo) button({ id: "btn-tray-undo", text: T("Undo"), style: ["btn", { minWidth: 88 }], disabled: !canUndo(), act: () => { doUndo(); ui.setFocus(null); } }); };
       if (left) undoBtn();
       const held = holding();
       const res = ui.widget(holdLabel, {
@@ -823,13 +852,14 @@ function hintText(): { text: string; cls: string | null; countdown?: boolean } |
   const s = playState;
   if (!s || !playCfg) return null;
   if (countingDown) return { text: String(countdownLeft), cls: null, countdown: true };
+  if (s.parked && !s.terminal) return { text: T("Parked on crystal. Press to dive."), cls: null };
   if (s.terminal || !playCfg.mechanics.hint) return null;
   const h = Rules.hint(s);
   if (!h) return null;
   const p = h.peek;
   const seg = p.segment === 0 ? (ui.preferences().highContrast ? T("SAFE (bright)") : T("safe crystal"))
     : p.segment === 1 ? (p.chargeReady ? T("armor — OVERDRIVE READY") : T("ARMOR — release!"))
-    : T("gap — fall through");
+    : p.segment === 3 ? T("Bounce-only plate · release late") : T("gap — fall through");
   const ms = settings.timingAssist ? Math.max(0, p.ms - 100) : p.ms;
   return { text: `${seg} · ${ms < 500 ? "<0.5s" : `${(ms / 1000).toFixed(1)}s`}`, cls: p.willCrash ? "hintbar-danger" : p.segment === 1 ? "hintbar-armor" : null };
 }

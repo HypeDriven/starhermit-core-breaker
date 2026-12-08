@@ -20,23 +20,27 @@
 // OffscreenCanvas from starhermit:canvas (without the vein glow's canvas
 // shadowBlur, drawn as a wider faint stroke under the bright one).
 import {
+  TorusGeometry,
   ACESFilmicToneMapping, AdditiveBlending, BackSide, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color,
-  CylinderGeometry, DirectionalLight, Fog, Group, HemisphereLight, IcosahedronGeometry, Mesh, MeshBasicMaterial,
+  CylinderGeometry, DirectionalLight, Fog, Group, HemisphereLight, Mesh, MeshBasicMaterial,
   MeshLambertMaterial, MeshPhysicalMaterial, MeshStandardMaterial, OctahedronGeometry, PMREMGenerator, PerspectiveCamera,
   PointLight, Points, PointsMaterial, RepeatWrapping, RoomEnvironment, RoundedBoxGeometry, SRGBColorSpace, Vector3,
   renderer, scene, type OrthographicCamera, type Texture,
 } from "starhermit:scene";
 import { OffscreenCanvas, type OffscreenCanvasRenderingContext2D } from "starhermit:canvas";
-import { Content, RNG, type RulesEvent, type State, type Theme } from "./classic.ts";
+import { AdvancedPhysics, Content, RNG, Rules, type RulesEvent, type State, type Theme } from "./classic.ts";
 import { MOTE_MAX, SHARD_MAX, type Look } from "./quality.ts";
+import { facetMeta, type FacetId } from "./run-rewards.ts";
+import { createDepthMarker, strikerGeometry } from "./run-rewards-render.ts";
 
 // ---- authored framing constants ----
 const RADIUS = 3.2;            // shaft ring radius
 const LAYER_H = 1.5;           // world units per layer
 const SEG_W = 2.6, SEG_H = 0.5, SEG_D = 1.1;
 const STRIKER_Y = 0;
+const CONTACT = 0.75;          // plate centre below the striker as it lands
 const CAM_POS = { x: 0, y: 4.6, z: 9.2 };
-const CAM_LOOK = { x: 0, y: -1.2, z: 0 };
+const CAM_LOOK = { x: 0, y: -2.8, z: 0 };
 const WINDOW_ABOVE = 3, WINDOW_BELOW = 12;
 const WALL_R = 11, WALL_H = 70;
 const PI = Math.PI;
@@ -80,19 +84,66 @@ scene.fog = new Fog(pal.fog, 14, 36);
 
 const shaftGroup = new Group();
 scene.add(shaftGroup);
+const depthMarker = createDepthMarker(RADIUS, LAYER_H);
+shaftGroup.add(depthMarker.mesh);
+let previousBestDepth = 0;
+
+/** Snapshot the record before the run starts so it remains in place during the dive. */
+export function setDepthMark(depth: number): void { previousBestDepth = depth; }
 
 const strikerMat = new MeshPhysicalMaterial({
   color: 0xd8f4ff, emissive: 0x9be8ff, emissiveIntensity: 0.4, roughness: 0.3, metalness: 0.1,
   clearcoat: 0.6, clearcoatRoughness: 0.2, flatShading: true, envMapIntensity: 0.3,
 });
-const striker = new Mesh(new IcosahedronGeometry(0.62, 1), strikerMat);
+const striker = new Mesh(strikerGeometry("icosahedron"), strikerMat);
 striker.position.set(0, STRIKER_Y, RADIUS);
 striker.castShadow = true;
 scene.add(striker);
+let renderedFacet: FacetId = "classic";
+export function setStrikerFacet(id: FacetId): void {
+  if (id === renderedFacet) return;
+  renderedFacet = id;
+  striker.geometry = strikerGeometry(facetMeta(id).geometry);
+}
 // The glow light sits at the striker's centre: it lights the crystal around it, not the striker's own faces.
 const strikerLight = new PointLight(0x9be8ff, 1, 4, 2);
 strikerLight.position.copy(striker.position);
 scene.add(strikerLight);
+
+// Where the striker lands next (red: it would be fatal), and the momentum grace ring.
+const targetMat = new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, depthWrite: false });
+const target = new Mesh(new TorusGeometry(0.55, 0.05, 6, 32), targetMat);
+target.rotation.x = -PI / 2;
+const grace = new Mesh(new TorusGeometry(0.85, 0.045, 6, 32), new MeshBasicMaterial({ color: 0xffd166 }));
+grace.position.set(0, STRIKER_Y, RADIUS);
+target.visible = grace.visible = false;
+scene.add(target);
+scene.add(grace);
+const litMat = new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, depthWrite: false });
+const lit = new Mesh(new BoxGeometry(SEG_W * 1.02, SEG_H * 1.2, SEG_D * 1.05), litMat);
+lit.visible = false;
+shaftGroup.add(lit);
+function syncMarkers(state: State, descent: number): void {
+  const next = Rules.peek(state);
+  target.visible = !!next;
+  const plate = next ? segPool.get(`${state.depth}:${next.sector}`) : undefined;
+  lit.visible = !!plate;
+  if (plate && next) {
+    litMat.color.setHex(next.willCrash ? 0xff3b30 : 0xffffff);
+    litMat.opacity = next.willCrash ? 0.55 : 0.3;
+    lit.position.copy(plate.position);
+    lit.rotation.y = plate.rotation.y;
+    lit.scale.x = plate.scale.x;
+  }
+  if (next) {
+    targetMat.color.setHex(next.willCrash ? 0xff3b30 : 0xffffff);
+    target.position.set(0, STRIKER_Y - CONTACT + (descent - state.depth - 1) * LAYER_H + SEG_H / 2 + 0.06, RADIUS);
+    target.scale.setScalar(next.willCrash ? 1.25 : 1);
+  }
+  const left = state.graceUntil === undefined || state.holding ? 0 : (state.graceUntil - state.tick) / Rules.GRACE_TICKS;
+  grace.visible = left > 0 && !state.terminal;
+  if (grace.visible) grace.scale.setScalar(0.6 + 0.6 * left);
+}
 
 const pipGroup = new Group();
 pipGroup.position.set(0, STRIKER_Y + 1.1, RADIUS);
@@ -100,10 +151,10 @@ scene.add(pipGroup);
 const pipGeo = new OctahedronGeometry(0.12, 1);
 const pips: { mesh: Mesh; mat: MeshBasicMaterial }[] = [];
 
-const coreMat = new MeshStandardMaterial({ color: 0xffd166, emissive: 0xffd166, emissiveIntensity: 1.3, roughness: 0.3 });
+const coreMat = new MeshStandardMaterial({ color: 0xffd166, emissive: 0xffd166, emissiveIntensity: 0.35, roughness: 0.3 });
 const coreGlow = new Mesh(new CylinderGeometry(RADIUS * 0.8, RADIUS * 0.9, 0.4, 32), coreMat);
 shaftGroup.add(coreGlow);
-const coreLight = new PointLight(0xffd166, 30, 14, 1.4);
+const coreLight = new PointLight(0xffd166, 9, 14, 1.4);
 shaftGroup.add(coreLight);
 
 /** js/render.js fitShadow: the rendered window (3 layers above to 12 below, ring plus striker) in light space. */
@@ -313,10 +364,16 @@ function buildMats(l: Look): void {
   if (old) for (const d of [old.plain, old.detailed]) { d.safe.dispose(); d.armor.dispose(); }
 }
 function segColors(seg: number): number {
+  if (seg === 3) return highContrast ? 0xf1bfff : 0xc687ff;
   if (seg === 1) return highContrast ? pal.armorHC : pal.armor;
   return highContrast ? pal.safeHC : pal.safe;
 }
+const bounceMat = new MeshLambertMaterial({ color: 0xc687ff, emissive: 0x7734be, emissiveIntensity: 0.45 });
 function segMat(seg: number): SegSet["safe"] {
+  if (seg === 3) {
+    bounceMat.color.setHex(segColors(seg));
+    return bounceMat;
+  }
   const set = look?.detailed ? mats!.detailed : mats!.plain;
   return seg === 1 ? set.armor : set.safe;
 }
@@ -437,9 +494,10 @@ export function clearWindow(): void {
   for (const m of segPool.values()) { shaftGroup.remove(m); meshCache.push(m); }
   segPool.clear();
 }
-function syncWindow(state: State): void {
+function syncWindow(state: State, angle: number, descent: number): void {
   const lo = Math.max(0, state.depth - WINDOW_ABOVE);
   const hi = Math.min(state.layers.length - 1, state.depth + WINDOW_BELOW);
+  depthMarker.sync(state.cfg.endless ? previousBestDepth : 0, lo, hi, highContrast);
   const sectors = state.cfg.sectors;
   const span = sectors * 1000;
   for (const [k, m] of segPool) {
@@ -448,6 +506,7 @@ function syncWindow(state: State): void {
   }
   for (let li = lo; li <= hi; li++) {
     const layer = state.layers[li]!;
+    const counterOffset = angle - AdvancedPhysics.angleAt(state.cfg, li, angle);
     for (let s = 0; s < sectors; s++) {
       const key = `${li}:${s}`;
       const seg = layer[s]!;
@@ -463,15 +522,17 @@ function syncWindow(state: State): void {
         segPool.set(key, mesh);
       }
       if (mesh.userData.seg !== seg) { mesh.userData.seg = seg; mesh.material = segMat(seg); }
-      const ang = (s * 1000 + 500) / span * PI * 2;
+      const ang = (s * 1000 + 500 + counterOffset) / span * PI * 2;
       mesh.position.set(Math.sin(ang) * RADIUS, -li * LAYER_H, Math.cos(ang) * RADIUS);
       mesh.rotation.y = ang;
+      // plates close the ring, so one is always under the striker
+      mesh.scale.x = 2 * (RADIUS + 0.4) * Math.sin(PI / sectors) * 0.97 / SEG_W;
       mesh.visible = li >= state.depth; // broken segments are hidden, not animated away
     }
   }
   // The core sits below the last layer (fixed-length runs); the energy beam rises from it to just under the striker.
   const bottom = state.cfg.endless ? (hi + 4) * LAYER_H : state.cfg.layers * LAYER_H + 0.5;
-  const top = (state.depth + state.fall / 1000) * LAYER_H - 0.6;
+  const top = (descent - 1) * LAYER_H - 0.1;
   coreGlow.visible = !state.cfg.endless;
   if (!state.cfg.endless) coreGlow.position.set(0, -state.cfg.layers * LAYER_H - 0.5, 0);
   beam.scale.y = Math.max(0.01, bottom - top);
@@ -527,7 +588,8 @@ function shake(amp: number): void {
 /** World position of a segment at a layer, as the shaft stands now. */
 function segWorldPos(state: State, layer: number, sector: number): { x: number; y: number; z: number } {
   const span = state.cfg.sectors * 1000;
-  const ang = (((sector * 1000 + 500 - state.angle) % span) + span) % span / span * PI * 2;
+  const angle = AdvancedPhysics.angleAt(state.cfg, layer, state.angle);
+  const ang = (((sector * 1000 + 500 - angle) % span) + span) % span / span * PI * 2;
   return { x: Math.sin(ang) * RADIUS, y: STRIKER_Y - (layer - state.depth - state.fall / 1000) * LAYER_H, z: Math.cos(ang) * RADIUS };
 }
 /** A rules event's burst and shake (main.ts passes each event with the state after it). */
@@ -541,6 +603,10 @@ export function onEvent(e: RulesEvent, state: State): void {
     burst(p.x, p.y, p.z, segColors(1), 34, 4.5);
     burst(p.x, p.y, p.z, pal.core, 16, 2.5);
     shake(0.16);
+  } else if (e.type === "rebound") {
+    const p = segWorldPos(state, e.layer!, e.sector!);
+    burst(p.x, p.y, p.z, segColors(state.layers[e.layer!]?.[e.sector!] ?? 1), 18, 3);
+    shake(0.09);
   } else if (e.type === "crash") {
     const p = segWorldPos(state, e.layer!, e.sector!);
     burst(p.x, p.y, p.z, segColors(1), 40, 3.5);
@@ -567,7 +633,8 @@ function fitCamera(a: number): void {
 
 // ---------------------------------------------------------------- per frame
 /** Draws the snapshot (null: the idle shaft behind the menus); dt in seconds. */
-export function render(state: State | null, dt: number, width: number, height: number): void {
+export function render(state: State | null, dt: number, width: number, height: number,
+  previous: Pick<State, "angle" | "depth" | "fall"> | null, interpolation: number): void {
   if (!look) return;
   const a = width / Math.max(1, height);
   if (width > 0 && height > 0 && Math.abs(a - aspect) > 1e-4) {
@@ -582,10 +649,20 @@ export function render(state: State | null, dt: number, width: number, height: n
 
   let shaftY = 0;
   if (state) {
-    syncWindow(state);
     const span = state.cfg.sectors * 1000;
-    shaftGroup.rotation.y = -(state.angle / span) * PI * 2;
-    shaftY = (state.depth + state.fall / 1000) * LAYER_H + STRIKER_Y;
+    let angle = state.angle;
+    let descent = state.depth + state.fall / 1000;
+    if (previous) {
+      // Find the nearest rotation across the wrap at the last sector.
+      const arc = (angle - previous.angle + span * 1.5) % span - span * 0.5;
+      angle = previous.angle + arc * interpolation;
+      const lastDescent = previous.depth + previous.fall / 1000;
+      descent = lastDescent + (descent - lastDescent) * interpolation;
+    }
+    syncWindow(state, angle, descent);
+    shaftGroup.rotation.y = -(angle / span) * PI * 2;
+    // layers[depth] rises from a layer below and meets the striker as it lands
+    shaftY = (descent - 1) * LAYER_H + STRIKER_Y - CONTACT;
     shaftGroup.position.y = shaftY;
     // striker: bright while holding, dim while hovering
     const targetEm = state.holding ? 0.6 : 0.22;
@@ -593,14 +670,17 @@ export function render(state: State | null, dt: number, width: number, height: n
     strikerLight.intensity = (0.3 + strikerMat.emissiveIntensity);
     if (!reducedMotion) striker.rotation.y += dt * (state.holding ? 6 : 1.5);
     syncPips(state);
+    syncMarkers(state, descent);
     // the camera follows a touch as depth grows
     const camDrop = reducedMotion ? 0 : Math.min(1.2, state.depth * 0.05);
     camera.position.y += ((camBase.y - camDrop) - camera.position.y) * Math.min(1, dt * 2);
     camera.lookAt(CAM_LOOK.x, CAM_LOOK.y - camDrop * 0.5, CAM_LOOK.z);
   } else {
     for (const m of segPool.values()) m.visible = false;
+    depthMarker.mesh.visible = false;
     coreGlow.visible = false;
     for (const p of pips) p.mesh.visible = false;
+    target.visible = grace.visible = lit.visible = false;
     shaftGroup.position.y = 0;
     beam.scale.y = 0.01;
     if (!reducedMotion) striker.rotation.y += dt * 0.8;
@@ -611,8 +691,8 @@ export function render(state: State | null, dt: number, width: number, height: n
   beamMat.opacity = 0.1 + (moving ? Math.sin(clock * 3) * 0.04 : 0);
   coreLight.position.copy(coreGlow.position);
   coreLight.position.y += 1.2;
-  coreLight.intensity = (coreGlow.visible ? 30 : 0); // intensity, not visibility: the light count stays fixed
-  coreMat.emissiveIntensity = 1.3 + (moving ? Math.sin(clock * 2.2) * 0.3 : 0);
+  coreLight.intensity = (coreGlow.visible ? 8 : 0); // intensity, not visibility: the light count stays fixed
+  coreMat.emissiveIntensity = 0.35 + (moving ? Math.sin(clock * 2.2) * 0.1 : 0);
   if (motes.visible && moving) {
     const n = look.budget.motes;
     for (let i = 0; i < n; i++) {

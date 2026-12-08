@@ -11,7 +11,7 @@ until 60 First Descent
 frames 10
 save journey-intro
 click Start
-# j01 (seed 101): core-reached at tick 175, 1 commands, score 710 (a tick early 710 core-reached, late 710 core-reached)
+# j01 (seed 101): core-reached at tick 265, 1 commands, score 1515 (a tick early 1515 core-reached, late 1515 core-reached)
 frames 5
 until 300 =1
 frames 44
@@ -21,7 +21,7 @@ save journey-diving
 until 400 Core Reached!
 release Space
 frames 10
-expect 710
+expect 1,515
 expect par beaten
 expect Par beaten
 frames 40

@@ -11,11 +11,13 @@
  * migration and the node tests.
  * UMD: classic script (globalThis.CBSession) / CommonJS. */
 (function (root, factory) {
-  var RNG = (typeof module === 'object' && module.exports) ? require('./rng.js') : root.CBRNG;
-  var api = factory(root, RNG);
-  if (typeof module === 'object' && module.exports) module.exports = api;
+  var common = typeof module === 'object' && module.exports;
+  var RNG = common ? require('./rng.js') : root.CBRNG;
+  var RunRewards = common ? require('./run-rewards.js') : root.CBRunRewards;
+  var api = factory(root, RNG, RunRewards);
+  if (common) module.exports = api;
   else root.CBSession = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this, function (root, RNG) {
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (root, RNG, RunRewards) {
   'use strict';
 
   var DOC_KEY = 'corebreaker.progress.v1';
@@ -33,7 +35,7 @@
   // The options the game itself still offers on the engine (the rest —
   // volumes, mute, graphics, reduced motion, high contrast, text size — are
   // the runtime's Options).
-  var GAME_SETTING_KEYS = ['captions', 'leftHanded', 'holdToggle', 'timingAssist', 'theme'];
+  var GAME_SETTING_KEYS = ['captions', 'leftHanded', 'holdToggle', 'timingAssist', 'theme', 'facet'];
   var THEME_IDS = ['void', 'glacial', 'ember', 'verdant', 'solar'];
 
   function emptyDoc() {
@@ -57,6 +59,12 @@
   /** The stored form of a document: {v, data, sum}. */
   function wrap(d) { return { v: DOC_VERSION, data: d, sum: checksum(d) }; }
 
+  function rewardProgress(data) {
+    var fromSave = RunRewards.clean(data.runRewards);
+    if (data.achievements && data.achievements.overdrive) fromSave.overdrivesInDive = Math.max(1, fromSave.overdrivesInDive);
+    return fromSave;
+  }
+
   /** A wrapped document (object or JSON text) → its data with defaults filled, or null when the
    * version or checksum does not match (unknown version or corrupted: start clean). */
   function unwrap(w) {
@@ -70,6 +78,7 @@
       if (!d.settings || typeof d.settings !== 'object') d.settings = base.settings;
       for (var s in DEFAULT_SETTINGS) if (d.settings[s] === undefined) d.settings[s] = DEFAULT_SETTINGS[s];
       if (!d.totals || typeof d.totals !== 'object') d.totals = base.totals;
+      if (d.runRewards || d.achievements.overdrive) d.runRewards = rewardProgress(d);
       return d;
     } catch (e) { return null; }
   }
@@ -101,6 +110,9 @@
     }
     var t = b.totals || {};
     ['breaks', 'rounds', 'wins'].forEach(function (n) { out.totals[n] = Math.max(out.totals[n] || 0, t[n] || 0); });
+    if (out.runRewards || b.runRewards || out.achievements.overdrive) {
+      out.runRewards = RunRewards.merge(rewardProgress(out), rewardProgress(b));
+    }
     if (!out.lastReplay && b.lastReplay) out.lastReplay = b.lastReplay;
     return out;
   }
@@ -108,6 +120,7 @@
   /** A game option's value when valid (booleans as 0/1, a theme id), else undefined. */
   function checkSetting(key, v) {
     if (key === 'theme') return THEME_IDS.indexOf(v) >= 0 ? v : undefined;
+    if (key === 'facet') return RunRewards.knownFacet(v) ? v : undefined;
     if (GAME_SETTING_KEYS.indexOf(key) < 0) return undefined;
     if (v === true || v === 1) return 1;
     if (v === false || v === 0) return 0;
@@ -174,7 +187,7 @@
   function getBest(kind) { var b = doc.bests[kind]; return b ? b.score : null; }
   function submitBest(kind, score, atMs) {
     var prev = doc.bests[kind];
-    if (!prev || prev.score < score) { doc.bests[kind] = { score: score, atMs: atMs }; save(); return true; }
+    if (score > 0 && (!prev || prev.score < score)) { doc.bests[kind] = { score: score, atMs: atMs }; save(); return true; }
     return false;
   }
 
@@ -231,6 +244,17 @@
   }
   function getTotals() { return doc.totals; }
 
+  // ---------- run rewards and endless records ----------
+  function recordRunRewards(state, options) {
+    var previous = rewardProgress(doc);
+    var result = RunRewards.finishedRun(previous, state, options);
+    if (JSON.stringify(result.rewards) !== JSON.stringify(previous)) {
+      doc.runRewards = result.rewards;
+      save();
+    }
+    return result.newFacets;
+  }
+
   // ---------- replay ----------
   function saveReplay(r) { doc.lastReplay = r; save(); }
   function getReplay() { return doc.lastReplay; }
@@ -248,6 +272,7 @@
     isTutorialDone: isTutorialDone, markTutorialDone: markTutorialDone,
     hasAchievement: hasAchievement, unlockAchievement: unlockAchievement,
     addTotals: addTotals, getTotals: getTotals,
+    getRunRewards: function () { return rewardProgress(doc); }, recordRunRewards: recordRunRewards,
     saveReplay: saveReplay, getReplay: getReplay,
     importWrapped: importWrapped, mergeWrapped: mergeWrapped
   };

@@ -1,0 +1,46 @@
+# viewport 390x844
+until 300 Practice
+frames 40
+touch =Practice
+until 180 Crystal Timing
+frames 16
+touch =Crystal Timing
+until 140 Release late to coast
+frames 16
+save advanced-intro
+touch =Start
+frames 5
+until 300 =1
+frames 46
+swipe 195 390 195 390 8
+frames 26
+expect Parked on crystal
+save parked-crystal
+frames 351
+swipe 195 390 195 390 8
+frames 20
+expect =2/9
+expect Rebound · streak reset
+expect Counter-spinning ring
+save counter-after-armor-rebound
+frames 93
+expect Bounce-only plate
+save counter-bounce-only-plate
+swipe 195 390 195 390 8
+frames 24
+expect =3/9
+expect Rebound · streak reset
+save after-bounce-only-rebound
+frames 62
+swipe 195 390 195 390 53
+frames 14
+expect =7/9
+expect Sealed ring · overdrive required
+expect OVERDRIVE READY
+save sealed-layer
+swipe 195 390 195 390 75
+until 240 Core Reached!
+frames 17
+expect Overdrives
+expect 1 → 250
+save advanced-results

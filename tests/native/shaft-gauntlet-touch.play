@@ -1,0 +1,27 @@
+# viewport 390x844
+until 300 Practice
+frames 40
+touch =Practice
+until 180 Shaft Gauntlet
+frames 16
+touch =Shaft Gauntlet
+until 140 Clear three short shafts
+frames 16
+save gauntlet-intro
+touch =Start
+frames 5
+until 300 =1
+frames 46
+swipe 195 390 195 390 49
+frames 16
+expect Shaft 2 of 3
+expect Rebound · streak reset
+save gauntlet-first-gate
+frames 3
+swipe 195 390 195 390 102
+until 240 Core Reached!
+frames 10
+expect Shaft 3 of 3
+expect Overdrives
+expect 1 → 250
+save gauntlet-results

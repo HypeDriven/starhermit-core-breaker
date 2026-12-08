@@ -32,12 +32,13 @@ import { lookFor } from "./quality.ts";
 import * as render from "./render.ts";
 import { drawScreens, loadArt } from "./screens.ts";
 import { applyContrast, initStyles } from "./style.ts";
+import { facetName, rewardsModel, type FacetId } from "./run-rewards.ts";
 
-export type ScreenName = "title" | "journey" | "practice" | "challenge" | "daily" | "score";
+export type ScreenName = "title" | "journey" | "practice" | "challenge" | "daily" | "score" | "weekend";
 export type OverlayName = "intro" | "pause" | "results" | "settings" | "help";
-export type Kind = "tutorial" | "journey" | "practice" | "challenge" | "daily" | "score";
-export interface Ctx { lesson?: Lesson; levelIndex?: number; date?: string }
-export interface ResultsView { s: State; won: boolean; parMet: boolean; isNewBest: boolean; replay: Replay; commands: number; next: boolean }
+export type Kind = "tutorial" | "journey" | "practice" | "challenge" | "daily" | "score" | "weekend";
+export interface Ctx { lesson?: Lesson; levelIndex?: number; date?: string; weekendEntered?: boolean }
+export interface ResultsView { s: State; won: boolean; parMet: boolean; isNewBest: boolean; replay: Replay; commands: number; next: boolean; unlocked: FacetId[] }
 export type LbState = null | "posting" | { posted: boolean; rank: number | null };
 
 const COUNT_STEP = 42;   // 700 ms a countdown numeral
@@ -55,6 +56,7 @@ export const app = {
   openedFrame: 0,
   focusNext: false,
   caption: null as { key: string; vars: Record<string, string | number>; until: number } | null,
+  ruleNotice: null as { text: string; until: number } | null,
   results: null as ResultsView | null,
   lb: null as LbState,
   /** Signed-in Score Chase: the platform board's rows (null: not loaded). */
@@ -64,6 +66,7 @@ export const settings = platform.settings;
 
 // ------------------------------------------------------------------ the round's state
 export let playState: State | null = null;
+let previousShaftPose: Pick<State, "angle" | "depth" | "fall"> | null = null;
 export let playCfg: Cfg | null = null;
 export let playKind: Kind | null = null;
 export let playCtx: Ctx = {};
@@ -88,7 +91,7 @@ export function announce(msg: string, assertive = false): void {
 let shownToast: ui.Toast | null = null;
 export function toast(text: string, seconds = 2.6): void {
   shownToast?.dismiss();
-  shownToast = ui.toast!(text, { duration: seconds, style: ["toast", "toast-text"], dismissible: false, announce: false, position: "top", offset: 48 });
+  shownToast = ui.toast!(text, { duration: seconds, style: ["toast", "toast-text"], dismissible: false, announce: false, position: playState?.terminal ? "bottom" : "top", offset: 48 });
 }
 audio.setOnCaption((key, vars) => {
   if (!settings.captions) return;
@@ -147,6 +150,14 @@ function recordLocalBoard(s: State): void {
   rows.sort((a, b) => b.score - a.score || a.atMs - b.atMs);
   try { store().setItem(SCOREBOARD_KEY, JSON.stringify(rows.slice(0, 25))); } catch { /* full */ }
 }
+function legacyDepth(cfg: Cfg): number {
+  if (rewardsModel().depthKey(cfg) !== rewardsModel().depthKey(Content.SCORE_CHASE)) return 0;
+  return localBoard().reduce((best, row) => Math.max(best, Number(row.depth) || 0), 0);
+}
+function syncFacet(): void {
+  render.setStrikerFacet(rewardsModel().selectedFacet(settings.facet, Session.getRunRewards()));
+}
+platform.onSettingsChange(syncFacet);
 
 // ------------------------------------------------------------------ mode entry
 export function openIntro(cfg: Cfg, kind: Kind, ctx: Ctx): void {
@@ -190,14 +201,25 @@ export function startDaily(): void {
   openIntro(Content.dailyConfig(d), "daily", { date: d });
 }
 export function startScoreChase(): void {
-  const cfg = Rules.clone(Content.SCORE_CHASE);
+  openEndless(Content.SCORE_CHASE);
+}
+export function startAdvancedScoreChase(): void {
+  openEndless(Content.ADVANCED_SCORE_CHASE);
+}
+function openEndless(base: Cfg): void {
+  const cfg = Rules.clone(base);
   cfg.seed = Math.floor(Math.random() * 0xffffffff) >>> 0;
   openIntro(cfg, "score", {});
+}
+export function startWeekend(): void {
+  const cfg = rewardsModel().weekendConfig(platform.nowMs(), Content.CONTENT_VERSION);
+  if (cfg) openIntro(cfg, "weekend", {});
 }
 
 // ------------------------------------------------------------------ play lifecycle
 export function objectiveText(): string {
   if (!playCfg) return "";
+  if (playCfg.advanced?.checkpoints) return T("Objective: clear all {n} shafts in one dive.", { n: playCfg.advanced.checkpoints.length + 1 });
   if (playCfg.endless) return T("Objective: descend as deep as you can. Armor ends the dive.");
   if (playCfg.timeLimitSec) return T("Objective: reach the core ({layers} layers) before containment vents in {n}s.", { layers: playCfg.layers, n: playCfg.timeLimitSec });
   return T("Objective: reach the core — {layers} layers down.", { layers: playCfg.layers });
@@ -205,8 +227,20 @@ export function objectiveText(): string {
 
 export function startPlay(): void {
   if (!playCfg) return;
+  if (playKind === "weekend") {
+    const active = rewardsModel().weekendConfig(platform.nowMs(), Content.CONTENT_VERSION);
+    if (!active || active.id !== playCfg.id) {
+      closeOverlay();
+      showScreen("weekend", true);
+      return;
+    }
+    playCtx.weekendEntered = true;
+  }
   app.overlay = null; app.overlayStack = [];
   playState = Rules.createGame(playCfg);
+  previousShaftPose = null;
+  syncFacet();
+  render.setDepthMark(rewardsModel().bestDepth(Session.getRunRewards(), playCfg, legacyDepth(playCfg)));
   inputLog = [];
   cmdSeq = 0;
   resultsShown = false;
@@ -216,6 +250,7 @@ export function startPlay(): void {
   holds.clear();
   app.results = null;
   app.lb = null;
+  app.ruleNotice = null;
   app.screen = null;
   app.stack = ["title"];
   ui.setFocus(null);
@@ -225,12 +260,15 @@ export function startPlay(): void {
   audio.startMusic();
   audio.setMusicIntensity(0);
   // countdown → active
+  early.clear();
   countingDown = true;
   countdownLeft = 3;
   countTicks = COUNT_STEP;
   announce(T("Get ready"), true);
   audio.cue("countdown");
 }
+/** Sources already holding while the countdown runs. */
+const early = new Set<string>();
 function countdownTick(): void {
   if (--countTicks > 0) return;
   countdownLeft--;
@@ -240,10 +278,14 @@ function countdownTick(): void {
   } else {
     countingDown = false;
     announce(`${T("Dive!")} ${objectiveText()}`, true);
+    const waiting = [...early];
+    early.clear();
+    for (const src of waiting) holdStart(src);
   }
 }
 function tickStep(): void {
   if (!playState || paused || countingDown || playState.terminal) return;
+  previousShaftPose = playState;
   const r = Rules.applyCommand(playState, { type: "wait", atTick: playState.tick + 1 });
   playState = r.state;
   handleEvents(r.events);
@@ -265,6 +307,7 @@ function handleEvents(events: RulesEvent[]): void {
   const s = playState!;
   for (const e of events) {
     render.onEvent(e, s);
+    if (e.type === "close") { toast(`${T("Close calls")} +${e.points}`, 0.9); audio.cue("newBest"); }
     switch (e.type) {
       case "break":
         audio.cue("break", e.mult ?? 1);
@@ -273,6 +316,14 @@ function handleEvents(events: RulesEvent[]): void {
         break;
       case "pass": audio.cue("pass"); break;
       case "overdrive": audio.cue("overdrive"); announce(T("Overdrive! Armored segment smashed.")); break;
+      case "park": audio.cue("pass"); announce(T("Parked on crystal. Press to dive.")); break;
+      case "rebound":
+        audio.cue("pass");
+        showRuleNotice(T("Rebound · streak reset"));
+        break;
+      case "shaft-cleared":
+        showRuleNotice(T("Shaft {n} of {total} cleared", { n: e.shaft ?? 0, total: e.shafts ?? 0 }));
+        break;
       case "crash": audio.cue("crash"); announce(T("Armor impact — dive over."), true); break;
       case "win": audio.cue("win"); announce(T("Core reached!"), true); break;
       case "lose":
@@ -282,6 +333,10 @@ function handleEvents(events: RulesEvent[]): void {
     }
     if (playCtx.lesson) checkLessonGoal(e);
   }
+}
+function showRuleNotice(text: string): void {
+  app.ruleNotice = { text, until: now() + 2.6 };
+  announce(text);
 }
 function checkLessonGoal(e: RulesEvent): void {
   const lesson = playCtx.lesson!;
@@ -305,7 +360,7 @@ export function reasonText(reason: string): string {
   }
 }
 /** Mid-round the HUD shows the live component sum; the bonuses come at the end. */
-export function liveScore(s: State): number { return s.score.breakPoints + s.score.passPoints + s.score.overdrivePoints; }
+export function liveScore(s: State): number { return s.score.breakPoints + s.score.passPoints + s.score.overdrivePoints + s.score.closePoints; }
 
 // ------------------------------------------------------------------ input commands
 // Double-commit protection: press/release carry a monotonically increasing
@@ -340,6 +395,7 @@ export function doUndo(): void {
   const r = Rules.applyCommand(playState, cmd);
   if (!r.ok) { announce(T("Nothing to undo.")); return; }
   playState = r.state;
+  previousShaftPose = null;
   inputLog.push(cmd);
   holds.clear();
   audio.cue("undo");
@@ -355,12 +411,14 @@ function toggleDive(): void {
 export function holdStart(src: string): void {
   if (!playState) return;
   if (settings.holdToggle) { if (canAct()) toggleDive(); return; }
+  if (countingDown) { early.add(src); return; }
   if (holds.has(src)) return;
   if (holds.size) { if (playState.holding) holds.add(src); return; }
   if (cmdPress()) holds.add(src);
 }
 /** That hold ends: the dive releases when nothing holds it any more. Releases go through even with an overlay open. */
 export function holdEnd(src: string): void {
+  early.delete(src);
   if (settings.holdToggle || !holds.delete(src)) return;
   if (!holds.size) cmdRelease();
 }
@@ -370,6 +428,7 @@ export function holding(): boolean { return !!playState && playState.holding; }
 export function pauseGame(): void {
   if (!playState || playState.terminal || paused) return;
   paused = true;
+  previousShaftPose = null;
   openOverlay("pause");
   announce(T("Paused"));
 }
@@ -403,9 +462,10 @@ function bestKey(): string {
   if (playKind === "tutorial") return "tutorial"; // lessons never touch ranked boards
   if (playKind === "practice") return `practice-${playCfg!.id}`;
   if (playKind === "challenge") return `challenge-${playCfg!.id}`;
-  if (playKind === "score") return "score";
+  if (playKind === "score") return playCfg?.advanced ? `score-${playCfg.id}` : "score";
+  if (playKind === "weekend") return "weekend";
   if (playKind === "daily") return "daily";
-  return "journey";
+  return `journey-${playCfg!.id}`;
 }
 export function hudBest(): number | null { return playKind ? Session.getBest(bestKey()) : null; }
 function onTerminal(): void {
@@ -418,7 +478,7 @@ function tryUnlock(key: string): void {
   if (!Session.unlockAchievement(key, Date.now())) return;
   const meta = Content.ACHIEVEMENTS.find((a) => a.key === key);
   if (!meta) return;
-  toast(T("Achievement: {name}", { name: T(meta.name) }));
+  toast(T("Achievement: {name}", { name: T(meta.name) }), 1.6);
   announce(T("Achievement unlocked: {name}. {desc}", { name: T(meta.name), desc: T(meta.desc) }));
   audio.cue("achievement");
 }
@@ -440,36 +500,51 @@ function showResults(): void {
   if (!s || !s.terminal || !cfg) return;
   audio.stopMusic();
   const won = s.terminal.won;
-  const parMet = !!(cfg.par && cfg.par.timeSec && s.elapsedMs <= cfg.par.timeSec * 1000);
+  const parMet = !!(won && cfg.par && cfg.par.timeSec && s.elapsedMs <= cfg.par.timeSec * 1000);
   // persistence + progression
   Session.addTotals(s.score.breaks, won);
   let isNewBest = false;
   if (playKind !== "tutorial") isNewBest = Session.submitBest(bestKey(), s.score.total, Date.now());
   if (playKind === "journey" && playCtx.levelIndex != null) Session.recordJourney(cfg.id, won, s.score.total, parMet);
   if (playKind === "daily" && playCtx.date) Session.recordDaily(playCtx.date, s.score.total, won);
-  if (playKind === "score") recordLocalBoard(s);
+  if (playKind === "score" && !cfg.advanced) recordLocalBoard(s);
+  const unlocked = playKind === "tutorial" ? [] : Session.recordRunRewards(s, {
+    weekendEntered: playKind === "weekend" && !!playCtx.weekendEntered, knownLegacyDepth: legacyDepth(cfg),
+  });
   checkAchievements(s, won);
+  if (unlocked.length) toast(T("Striker facet unlocked: {name}", { name: unlocked.map(facetName).join(", ") }));
   // replay envelope (schema v1)
   const replay: Replay = { v: 1, contentVersion: cfg.version, cfg, seed: cfg.seed, log: inputLog, hash: Rules.hashState(s), score: s.score.total, atMs: Date.now() };
   Session.saveReplay(replay);
   if (isNewBest && playKind !== "tutorial") audio.cue("newBest");
   let next = false;
   if (playKind === "journey" && won && playCtx.levelIndex != null) next = playCtx.levelIndex + 1 < Content.JOURNEY.length;
-  else if (playCtx.lesson) {
+  else if (playCtx.lesson && won) {
     const lessons = Content.tutorialLessons();
     const li = lessons.findIndex((l) => l.id === playCtx.lesson!.id);
     next = li >= 0 && li + 1 < lessons.length;
   }
-  app.results = { s, won, parMet, isNewBest, replay, commands: inputLog.length, next };
+  app.results = { s, won, parMet, isNewBest, replay, commands: inputLog.length, next, unlocked };
   // Signed in only: a finished Score Chase dive posts its total to the high-score board.
   app.lb = null;
-  if (playKind === "score" && platform.signedIn()) {
+  if (playKind === "score" && !cfg.advanced && platform.signedIn()) {
     app.lb = "posting";
     void platform.postLeaderboard(s.score.total).then((r) => { app.lb = r; });
   }
   openOverlay("results");
   announce(`${won ? T("Victory.") : T("Defeat.")} ${T("Total score {n}.", { n: s.score.total })} ${reasonText(s.terminal.reason)}`, true);
   platform.flush();
+}
+/** From Dive Over: back to the last release before the fatal hit. */
+export function rewindFatal(): void {
+  if (!playState || !canUndo()) return;
+  app.overlay = null; app.overlayStack = [];
+  app.results = null;
+  resultsShown = false;
+  settleLeft = -1;
+  ui.setFocus(null);
+  audio.startMusic();
+  doUndo();
 }
 export function retry(): void {
   app.overlay = null; app.overlayStack = [];
@@ -565,6 +640,7 @@ onStart(() => {
   setFixedRate(60);
   initStyles();
   platform.initPlatform();
+  syncFacet();
   applyPrefs();
   audio.loadSfx();
   applyLook();
@@ -598,11 +674,12 @@ onUpdate((dt) => {
   const t = now();
   if (app.caption && t > app.caption.until) app.caption = null;
 });
-onRender(__l10nRender(() => {
+onRender(__l10nRender((interpolation) => {
   const f = frame();
   drawScreens();
   pointerInput();
-  render.render(playState, frameDt, f.width, f.height);
+  const previous = paused || countingDown || playState?.terminal ? null : previousShaftPose;
+  render.render(playState, frameDt, f.width, f.height, previous, interpolation);
 }));
 
 
